@@ -199,7 +199,10 @@ class Ml5hEngine:
     async def _refresh_day_xchg(self) -> None:
         """БИРЖА — ИСТОЧНИК ПРАВДЫ (владелец, 15.10): день = ВСЕ потоки
         с полуночи UTC (сделки + комиссии + фандинг). Кэш 120с; при сбое
-        остаётся прошлое значение, локальный счёт — запасной."""
+        остаётся прошлое значение, локальный счёт — запасной.
+        Фикс 30.11: пагинация (лимит 1000 записей/запрос занижал активный
+        день) и не-списочный ответ = СБОЙ (раньше молча превращался в
+        день = 0 и отключал кап)."""
         if time.time() - getattr(self, "_day_xchg_ts", 0) < 120:
             return
         self._day_xchg_ts = time.time()
@@ -208,15 +211,38 @@ class Ml5hEngine:
         try:
             midnight = int(datetime.now(timezone.utc).replace(
                 hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
-            r = await asyncio.to_thread(
-                self.ex.client.rest_api.get_income_history,
-                start_time=midnight, limit=1000)
-            inst = getattr(r.data(), "actual_instance", r.data())
-            rows_l = inst if isinstance(inst, list) else []
+            now_ms = int(time.time() * 1000)
+            s = 0.0
+            cur = midnight
+            for _ in range(20):                     # предохранитель цикла
+                r = await asyncio.to_thread(
+                    self.ex.client.rest_api.get_income_history,
+                    start_time=cur, limit=1000)
+                inst = getattr(r.data(), "actual_instance", r.data())
+                if not isinstance(inst, list):
+                    raise RuntimeError("биржа вернула не-список дохода")
+                for x in inst:
+                    if isinstance(x, dict):
+                        itype = str(x.get("incomeType") or "")
+                        amt = float(x.get("income") or 0)
+                        tms = int(x.get("time") or 0)
+                    else:
+                        itype = str(getattr(x, "income_type", "") or "")
+                        amt = float(getattr(x, "income", 0) or 0)
+                        tms = int(getattr(x, "time", 0) or 0)
+                    if itype != "TRANSFER":
+                        s += amt
+                if len(inst) < 1000:
+                    break
+                last = max((tms for tms in
+                            ((int(x.get("time") or 0) if isinstance(x, dict)
+                              else int(getattr(x, "time", 0) or 0))
+                             for x in inst)), default=0)
+                if last <= cur or last >= now_ms:
+                    break
+                cur = last + 1
             # день = торговля (сделки+комиссии+фандинг); переводы —
-            # движение денег, не заработок, иначе пополнение картинка дня
-            s = sum(float(getattr(x, "income", 0) or 0) for x in rows_l
-                    if getattr(x, "income_type", "") != "TRANSFER")
+            # движение денег, не заработок, иначе пополнение портит картину
             self._day_xchg = Decimal(str(round(s, 6)))
         except Exception as e:
             log.warning("день с биржи не получен (%s) — счёт локальный",
@@ -228,6 +254,7 @@ class Ml5hEngine:
         if now.date() != self.day_key:
             self.day_key = now.date()
             self.day_pnl = Decimal(0)
+            self._cap_latched = False      # новая смена — защёлка снята
             self.balance = await asyncio.to_thread(
                 self.ex.account_wallet_balance, "USDT")
         if time.time() - getattr(self, "_last_recon", 0) >= 600:
@@ -251,6 +278,12 @@ class Ml5hEngine:
                    if self.c.day_cap_usdc > 0
                    else self.balance * self.cfg.daily_cap_pct)
         if self.day_pnl <= -day_cap:
+            # защёлка капа (владелец 18.11: «мягкий кап сулит большим
+            # убытком… надо делать жёстко»): сработал хоть раз за смену —
+            # торговля закрыта до 00:00 UTC, отыгрыш открытых позиций
+            # обратно кап уже не отменяет
+            self._cap_latched = True
+        if getattr(self, "_cap_latched", False):
             # кап: отменяем ещё висящие входные заявки (иначе лазейка —
             # заявка, поставленная до капа, исполняется после него)
             for psym, pend in list(self.pending.items()):
