@@ -127,7 +127,11 @@ class Executor:
 
     # ---------- плечо ----------
     def verify_and_set_leverage(self, symbols: list[str]) -> None:
-        lev = int(getattr(self.cfg, "leverage", 3) or 3)
+        # фикс 30.11: плечо берётся из ML5H_LEVERAGE (решение владельца
+        # 26.11 «всё в env»); раньше getattr по Config (поля нет) —
+        # на биржу всегда уходило 3, env менял только математику сайзинга
+        lev = int(getattr(getattr(self.cfg, "ml5h", None),
+                          "leverage", 3) or 3)
         conf = self.client.rest_api.futures_account_configuration().data()
         conf_d = conf.model_dump(by_alias=True) if hasattr(conf, "model_dump") else {}
         current = {p.get("symbol"): int(p.get("leverage", 0))
