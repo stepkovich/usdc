@@ -5,7 +5,7 @@
 # при краше судьи в ТГ уходит алерт с хвостом лога, а не вчерашняя сводка;
 # сводка шлётся только если перезаписана ЭТИМ запуском.
 ROOT="${USDC_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
-REAL="${USDC_REAL_DIR:-$REAL}"  # боевой том на сервере
+REAL="${USDC_REAL_DIR:-/root/usdc-real}"  # боевой том на сервере
 
 exec 9>/tmp/judge.lock
 # ротация лога: держим последний 1 МБ (30.11 — был 42 МБ)
@@ -18,8 +18,8 @@ STAMP=$(date +%s)
 set -a; source "$ROOT/.tg_env" 2>/dev/null; set +a
 docker run --rm \
   -v "$ROOT:/repo" -w /repo \
-  -v $REAL/data/models:/repo/models:ro \
-  -v $REAL/data:/app/data \
+  -v "$REAL/data/models:/repo/models:ro" \
+  -v "$REAL/data:/app/data" \
   -e JUDGE_ROOT=/repo \
   -e TELEGRAM_TOKEN -e TELEGRAM_CHAT_ID \
   --entrypoint python3 usdc-unified /repo/ops/daily_judge.py \
@@ -43,7 +43,7 @@ else
     --data-urlencode "text=🛑 Судья отработал без свежей сводки — проверить ops/judge/cron.log"
 fi
 # ФЛАГ ПЕРЕОБУЧЕНИЯ: бот просит пересмотр (30 сделок в минусе)
-if [ -f $REAL/data/signals/retrain_needed ]; then
+if [ -f "$REAL/data/signals/retrain_needed" ]; then
   curl -s -o /dev/null -m 20 -X POST "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
     -d chat_id="${TELEGRAM_CHAT_ID}" -d parse_mode=HTML \
     --data-urlencode "text=🧠⚠️ Флаг переобучения активен (30 сделок в минусе) — решение за владельцем"
