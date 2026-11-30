@@ -22,6 +22,7 @@ GTX-отказы и позиции движка (несколько лишних
 """
 import io
 import json
+import os
 import sys
 import time
 import urllib.request
@@ -34,7 +35,7 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 
-ROOT = Path("/home/iek/PycharmProjects/USDC")
+ROOT = Path(os.environ.get("USDC_ROOT", "/home/iek/PycharmProjects/USDC"))
 sys.path.insert(0, str(ROOT))
 from ml5h.features import make_features, g_cross, sym_id  # noqa: E402
 
@@ -353,6 +354,13 @@ def main():
     allr = _load_results()
     if allr:
         df = pd.DataFrame(allr)
+        # фикс 30.11: старые записи могут не иметь флагов (NaN в колонке
+        # валил маску и ронял судью с 03.11) — приводим к честному bool
+        for _col in ("in_filter", "meta_ok", "top100", "fuel"):
+            if _col in df.columns:
+                df[_col] = df[_col].fillna(False).astype(bool)
+            else:
+                df[_col] = False
         inf = df[df["in_filter"]]
         exc = df[~df["in_filter"]]
         avg_all = df.pnl_bp.mean()
