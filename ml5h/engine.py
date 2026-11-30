@@ -102,6 +102,7 @@ class Ml5hEngine:
         self.meta = None
         self.meta_veto = 0
         self.meta_pass = 0
+        self._meta_err_shown = False   # 30.11: кричать о сломанной мете 1 раз
         if self.c.meta_gate:
             try:
                 self.meta = lgb.Booster(
@@ -111,6 +112,10 @@ class Ml5hEngine:
             except Exception as e:
                 log.warning("мета: не загрузилась (%s) — торгую без неё",
                             str(e)[:80])
+                # владелец 30.11: «мета всегда остаётся» — молчаливое
+                # отключение недопустимо, кричим в ТГ
+                tg.fire(f"🚨 <b>ML5</b>: мета (второе мнение) НЕ загрузилась "
+                        f"({str(e)[:60]}) — торгуем БЕЗ вето до починки!")
         # биржа — источник правды: символы, которых нет на демо, отсеиваем
         await asyncio.to_thread(self.ex.build_filters, self.symbols)
         live = [s for s in self.symbols if s in self.ex.filters]
@@ -350,8 +355,19 @@ class Ml5hEngine:
                            for v in vec]
                     try:
                         pw = float(self.meta.predict(np.array([vec]))[0])
-                    except Exception:
-                        pw = 1.0
+                    except Exception as e:
+                        # фикс 30.11: раньше pw=1.0 (мета «разрешила») —
+                        # вето молча исчезало при любом сбое. Теперь:
+                        # сбой = воздержаться нельзя -> блокируем сигнал
+                        # и кричим один раз за бар.
+                        pw = 0.0
+                        if not self._meta_err_shown:
+                            self._meta_err_shown = True
+                            log.exception("мета: ошибка предсказания — "
+                                          "блокирую сигналы до починки")
+                            tg.fire(f"🚨 <b>ML5</b>: мета сломана на ходу "
+                                    f"({str(e)[:60]}) — сигналы "
+                                    f"блокируются, вето молчать не будет")
                     if pw < 0.5:
                         self.meta_veto += 1
                         log.info("мета: вето %s p=%.3f p_win=%.2f",

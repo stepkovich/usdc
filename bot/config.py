@@ -76,7 +76,7 @@ class ML5HConfig(BaseModel):
     risk_usdc: Decimal = Decimal("0")              # риск НА СДЕЛКУ в деньгах (0 = процентный)
     day_cap_usdc: Decimal = Decimal("0")           # дневной кап в деньгах (0 = процентный)
     quiet_filter: bool = True                      # фильтр «тихая треть» (рентген 12.10)
-    meta_gate: bool = False                        # мета-подтверждение (12.10, идея владельца)
+    meta_gate: bool = True                         # мета-вето; решение владельца 01.11 «мета всегда остаётся» (30.11 дефолт True)
     taker_fallback: bool = False                   # демо: мейкер не взялся за TTL -> вход по рынку
     meta_model_path: Path = ROOT / "data" / "models" / "meta.txt"
 
