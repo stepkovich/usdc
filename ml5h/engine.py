@@ -635,6 +635,15 @@ class Ml5hEngine:
                 return
             raise
         if oid is None:
+            # 30.11: раньше шорт ДОГОНЯЛ рынком при убежавшей цене — без
+            # всякого флага, тогда как лонг честно пропускал сигнал
+            # («погоня тейкером = вход хуже обещанного»), и экзамен
+            # считал мейкерский вход по уровню. Теперь стороны симметричны:
+            # дожим — только на демо-полигоне (ML5H_TAKER_FALLBACK=1).
+            if not self.c.taker_fallback:
+                log.info("%s: цена ушла от уровня — сигнал шорта пропущен",
+                         sym)
+                return
             oid = await asyncio.to_thread(self.ex.place_market, sym, "SELL",
                                           qty)
             if oid is None:
