@@ -12,5 +12,7 @@ lob_archive/
 *.parquet
 ops/judge/klines/
 ops/judge/metrics/
+ops/vps.env
+ops/judge/*.log
 *.db-wal
 *.db-shm
