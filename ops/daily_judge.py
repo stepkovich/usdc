@@ -35,7 +35,11 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 
-ROOT = Path(os.environ.get("USDC_ROOT", "/home/iek/PycharmProjects/USDC"))
+# 30.11: переносимость — USDC_ROOT/JUDGE_ROOT, иначе папка репо рядом
+# с этим файлом (серверная обёртка judge_server.sh передаёт JUDGE_ROOT)
+ROOT = Path(os.environ.get("USDC_ROOT")
+            or os.environ.get("JUDGE_ROOT")
+            or Path(__file__).resolve().parent.parent)
 sys.path.insert(0, str(ROOT))
 from ml5h.features import make_features, g_cross, sym_id  # noqa: E402
 

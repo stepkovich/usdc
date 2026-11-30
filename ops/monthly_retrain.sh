@@ -10,7 +10,7 @@
 # старый verdict=True ставил старую модель как «новую». Теперь:
 # окно завершено без COMPLETE -> стоп цикла; свежесть паспорта Бури
 # проверяется по trained_at = сегодня; путь проекта из USDC_ROOT; замок.
-ROOT="${USDC_ROOT:-/home/iek/PycharmProjects/USDC}"
+ROOT="${USDC_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 exec 9>/tmp/monthly_retrain.lock
 flock -n 9 || { echo "уже идёт"; exit 0; }
 set -e
