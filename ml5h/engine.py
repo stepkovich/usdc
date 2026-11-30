@@ -104,6 +104,7 @@ class Ml5hEngine:
         self.meta_pass = 0
         self._meta_err_shown = False   # 30.11: кричать о сломанной мете 1 раз
         self._close_fail_ts = {}       # 30.11: троттлинг алертов закрытия
+        self.excluded = set()          # 30.11: делист/лот/TradFi — навсегда
         if self.c.meta_gate:
             try:
                 self.meta = lgb.Booster(
@@ -180,9 +181,16 @@ class Ml5hEngine:
                 self.feats = meta["features"]
                 if meta.get("gate"):
                     self.c.gate = float(meta["gate"])
-                new_syms = [s for s in (self.c.symbols or meta["symbols"])
-                            if s not in self.symbols]
                 self.symbols = self.c.symbols or meta["symbols"]
+                # фикс 30.11: делистнутые/исключённые (лот, TradFi)
+                # возвращались при каждом hot-reload (живой баг 26.11 —
+                # 7 мёртвых монет стреляли p=0.70-0.75). Держим их вне.
+                self.excluded = getattr(self, "excluded", set())
+                self.symbols = [s for s in self.symbols
+                                if s in self.ex.filters
+                                and s not in self.excluded]
+                new_syms = [s for s in self.symbols
+                            if s not in self.bars]
                 self._model_loaded_mtime = mt
                 import bot.telegram as tg
                 tg.fire(f"🧠 <b>ML-5ч</b>: новая модель получена "
@@ -574,6 +582,7 @@ class Ml5hEngine:
             log.warning("%s: лот не сошёлся — символ исключён", sym)
             if sym in self.symbols:
                 self.symbols.remove(sym)
+            self.excluded.add(sym)   # 30.11: чтобы hot-reload не вернул
             return
         try:
             oid = await asyncio.to_thread(self.ex.place_entry_limit, sym,
@@ -586,6 +595,7 @@ class Ml5hEngine:
                             "исключён", sym)
                 if sym in self.symbols:
                     self.symbols.remove(sym)
+                self.excluded.add(sym)   # 30.11: чтобы hot-reload не вернул
                 return
             raise
         if oid is None:
@@ -610,6 +620,7 @@ class Ml5hEngine:
             log.warning("%s: лот не сошёлся — символ исключён", sym)
             if sym in self.symbols:
                 self.symbols.remove(sym)
+            self.excluded.add(sym)   # 30.11: чтобы hot-reload не вернул
             return
         try:
             oid = await asyncio.to_thread(self.ex.place_entry_limit, sym,
@@ -622,6 +633,7 @@ class Ml5hEngine:
                             "исключён", sym)
                 if sym in self.symbols:
                     self.symbols.remove(sym)
+                self.excluded.add(sym)   # 30.11: чтобы hot-reload не вернул
                 return
             raise
         if oid is None:

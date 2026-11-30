@@ -67,7 +67,7 @@ class ML5HConfig(BaseModel):
     notional_cap_pct: Decimal = Decimal("0.02")     # (не используется — см. notional_pct)
     notional_pct: Decimal = Decimal("0.10")   # доля от ПЛЕЧЕВОЙ ЁМКОСТИ пула (v3 02.11)
     margin_pool_pct: Decimal = Decimal("0.5") # пул = половина баланса
-    min_notional_buffer: Decimal = Decimal("1.1")  # пол = мин-ордер монеты × 1.1
+    min_notional_buffer: Decimal = Decimal("1.1")  # пол = биржевой MIN_NOTIONAL × 1.1 (монеты с дорогим мин-лотом пропускаются — решение владельца 02.11)
     max_slots: int = 10             # v3: 10 × маржа 5% баланса = ровно 50% пула
     entry_ttl_s: int = 60
     exit_ttl_s: int = 90
