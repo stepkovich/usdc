@@ -261,6 +261,19 @@ class Ml5hEngine:
         if time.time() - getattr(self, "_last_recon", 0) >= 600:
             self._last_recon = time.time()
             await self.recon()
+        # 30.11: часы — с биржей каждые 15 мин. Раньше сверка была один
+        # раз при старте и по факту -1021; дрейф часов VPS собирал
+        # «шторм рассинхрона». (docstring timesync про «watchdog 15 мин»
+        # врал — такой периодической сверки не существовало)
+        if time.time() - getattr(self, "_last_tsync", 0) >= 900:
+            self._last_tsync = time.time()
+            try:
+                import bot.timesync as _ts
+                off = await asyncio.to_thread(_ts.measure,
+                                              self.ex.client.rest_api)
+                log.info("сверка часов: офсет %s мс", off)
+            except Exception as e:
+                log.warning("сверка часов не удалась: %s", str(e)[:60])
         await self._refresh_day_xchg()
         if self._day_xchg is not None:
             self.day_pnl = self._day_xchg
