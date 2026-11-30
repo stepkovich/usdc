@@ -765,6 +765,13 @@ class Ml5hEngine:
             # (ручная) -> закрываем немедленно, как раньше.
             own = await asyncio.to_thread(self.ex.own_entry_for,
                                           sym, float(amt))
+            if own == "unknown":
+                log.warning("%s: биржа не ответила на проверку «чья "
+                            "позиция» — НЕ трогаю до следующей сверки", sym)
+                tg.fire(f"⚠️ <b>ML5 {sym}</b>: биржа не ответила, чья "
+                        f"позиция — не закрываю вслепую, повторю через "
+                        f"10 мин")
+                continue
             if own:
                 mins = int((time.time() - own["ts"]) / 60)
                 log.warning("%s: своя позиция после рестарта (вход %d мин "

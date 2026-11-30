@@ -342,31 +342,57 @@ class Executor:
                 return None
         return None
 
-    def own_entry_for(self, symbol: str, amt: float) -> dict | None:
+    def own_entry_for(self, symbol: str, amt: float) -> dict | None | str:
         """Последний НАШ вход (метка ml5-, не ml5x-) за 6 часов.
-        Возвращает {"ts": сек, "px": цена} или None — тогда позиция чужая."""
-        try:
-            r = self.client.rest_api.all_orders(symbol=symbol, limit=10)
-            rows = r.data()
-            rows = getattr(rows, "actual_instance", rows)
-        except Exception:
-            return None
+        Возвращает {"ts": сек, "px": цена}; None — точно чужая (ордера
+        прочитаны, нашей метки нет); "unknown" — биржа не ответила
+        (владелец 30.11: в этом случае позицию НЕ закрывать вслепую)."""
         want = "BUY" if amt > 0 else "SELL"
+        start = int((time.time() - 6 * 3600) * 1000)
+        rows = None
+        for _ in range(3):
+            try:
+                r = self.client.rest_api.all_orders(
+                    symbol=symbol, start_time=start, limit=50)
+                rows = r.data()
+                rows = getattr(rows, "actual_instance", rows)
+                break
+            except BinanceError as e:
+                if api_code(e) == -1021:
+                    import bot.timesync as ts
+                    ts.measure(self.client.rest_api)
+                    continue
+                return "unknown"
+            except Exception:
+                time.sleep(1.0)
+        if rows is None:
+            return "unknown"
         best = None
         for o in rows:
-            coid = str(getattr(o, "client_order_id", "") or "")
+            if isinstance(o, dict):
+                # запасная форма SDK (парсинг модели не удался) — сырой словарь
+                coid = str(o.get("clientOrderId") or "")
+                status = str(o.get("status") or "")
+                side = str(o.get("side") or "")
+                ts = float(o.get("updateTime") or 0)
+                px = float(o.get("avgPrice") or 0)
+            else:
+                # штатная форма: pydantic-модель AllOrdersResponseInner
+                coid = str(getattr(o, "client_order_id", "") or "")
+                status = str(getattr(o, "status", "") or "")
+                side = str(getattr(o, "side", "") or "")
+                ts = float(getattr(o, "update_time", 0) or 0)
+                px = float(getattr(o, "avg_price", 0) or 0)
             if not coid.startswith("ml5-") or coid.startswith("ml5x-"):
                 continue
-            if str(getattr(o, "status", "")) != "FILLED":
+            if status != "FILLED":
                 continue
-            if str(getattr(o, "side", "")) != want:
+            if side != want:
                 continue
-            ts = float(getattr(o, "update_time", 0) or 0)
             if ts <= 0 or time.time() - ts / 1000 > 6 * 3600:
                 continue
             if best is None or ts > best["ts"]:
-                best = {"ts": ts / 1000.0,
-                        "px": float(getattr(o, "avg_price", 0) or 0)}
+                best = {"ts": ts / 1000.0, "px": px}
         return best
 
     def query_order_full(self, symbol: str, order_id: int) -> dict | None:
