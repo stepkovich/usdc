@@ -40,9 +40,11 @@ FEATS = ["ret_1", "ret_4", "ret_10", "ret_20", "h4_momentum",
          "btc_corr", "rel_ret_20", "rel_ret_60", "beta_20", "corr_20",
          "hour", "dow", "sym_id"]
 
-MS = lambda s: int(datetime.datetime(2026, *map(int, s.split("-")),
-                                     tzinfo=datetime.timezone.utc)
-                   .timestamp() * 1000)
+def MS(s):
+    y, m, d = map(int, s.split("-"))
+    return int(datetime.datetime(y, m, d,
+                                 tzinfo=datetime.timezone.utc)
+               .timestamp() * 1000)
 SEP_B, OCT_B, NOV_B = MS("2026-09-01"), MS("2026-10-01"), MS("2026-11-01")
 END = MS("2026-12-01")
 
