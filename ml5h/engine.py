@@ -103,6 +103,7 @@ class Ml5hEngine:
         self.meta_veto = 0
         self.meta_pass = 0
         self._meta_err_shown = False   # 30.11: кричать о сломанной мете 1 раз
+        self._close_fail_ts = {}       # 30.11: троттлинг алертов закрытия
         if self.c.meta_gate:
             try:
                 self.meta = lgb.Booster(
@@ -625,6 +626,33 @@ class Ml5hEngine:
                              "ts": time.time(), "side": "SHORT"}
         log.info("%s: GTX-шорт выставлен @%s qty=%s p=%.3f", sym, ba, qty, p)
 
+    async def _live_amt(self, sym: str) -> float:
+        """Сколько монеты реально висит на бирже. -1 = не узнали
+        (тогда позицию с учёта не снимаем — биржа источник правды)."""
+        try:
+            rows = await asyncio.to_thread(
+                self.ex.position_information_for, [sym])
+            for d in rows:
+                if d.get("symbol") == sym:
+                    return abs(float(d.get("positionAmt", 0) or 0))
+            return 0.0
+        except Exception as e:
+            log.warning("%s: позиции не прочитаны (%s)", sym, str(e)[:60])
+            return -1.0
+
+    async def _close_failed_alert(self, sym: str) -> None:
+        """Закрытие рынком не прошло: НЕ пишем липовую сделку — позиция
+        остаётся (биржевой стоп висит), повтор на следующем тике.
+        Владелец 30.11: «липовое закрытие = нарушение источника правды»."""
+        now = time.time()
+        if now - self._close_fail_ts.get(sym, 0) >= 300:
+            self._close_fail_ts[sym] = now
+            log.warning("%s: закрытие рынком не прошло — позиция остаётся, "
+                        "повтор на следующем тике", sym)
+            tg.fire(f"🚨 <b>ML5 {sym}</b>: закрытие рынком не прошло — "
+                    f"позиция остаётся открытой (биржевой стоп на месте), "
+                    f"повторяю каждый тик")
+
     async def close_short(self, sym: str, pos: dict, maker: bool) -> None:
         """Зеркало close_long: BUY лимиткой по биду, фолбэк маркет BUY."""
         top = await asyncio.to_thread(self.ex.order_book_top, sym)
@@ -648,6 +676,18 @@ class Ml5hEngine:
                 return
         oid = await asyncio.to_thread(self.ex.place_market, sym, "BUY",
                                       pos["qty"], reduce_only=True)
+        if not oid:
+            amt = await self._live_amt(sym)
+            if amt == 0:
+                since_ms = int(max(pos.get("entry_ts", 0),
+                                   time.time() - 6 * 3600) * 1000)
+                pnl_ex = await asyncio.to_thread(
+                    self.ex.realized_pnl_since, sym, since_ms)
+                await self.finish(sym, pos, 0.0, "external",
+                                  exchange_pnl=pnl_ex)
+                return
+            await self._close_failed_alert(sym)
+            return
         info = await asyncio.to_thread(self.ex.query_order_full, sym,
                                        oid) if oid else None
         exit_px = float((info or {}).get("avgPrice") or 0)
@@ -687,6 +727,18 @@ class Ml5hEngine:
                 return
         oid = await asyncio.to_thread(self.ex.place_market, sym, "SELL",
                                       pos["qty"], reduce_only=True)
+        if not oid:
+            amt = await self._live_amt(sym)
+            if amt == 0:
+                since_ms = int(max(pos.get("entry_ts", 0),
+                                   time.time() - 6 * 3600) * 1000)
+                pnl_ex = await asyncio.to_thread(
+                    self.ex.realized_pnl_since, sym, since_ms)
+                await self.finish(sym, pos, 0.0, "external",
+                                  exchange_pnl=pnl_ex)
+                return
+            await self._close_failed_alert(sym)
+            return
         info = await asyncio.to_thread(self.ex.query_order_full, sym,
                                        oid) if oid else None
         exit_px = float((info or {}).get("avgPrice") or 0)
