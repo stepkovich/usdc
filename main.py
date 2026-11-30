@@ -87,10 +87,21 @@ async def main() -> None:
 
     ex = Executor(cfg, filters={})
     # сверка часов ДО первого подписанного запроса: на VPS без RTC
-    # и с плавающим NAT подпись с неотмеренным офсетом ловит -1021
-    off = await asyncio.to_thread(timesync.measure, ex.client.rest_api)
-    log.info("время: офсет %+d мс", off)
-    await asyncio.to_thread(ex.ensure_position_mode, False)  # ONE-WAY
+    # и с плавающим NAT подпись с неотмеренным офсетом ловит -1021.
+    # Фикс 30.11: сбой сверки/смены режима больше не роняет старт
+    # (иначе restart:always давал петлю рестартов при дауне биржи)
+    try:
+        off = await asyncio.to_thread(timesync.measure, ex.client.rest_api)
+        log.info("время: офсет %+d мс", off)
+    except Exception as e:
+        log.warning("стартовая сверка часов не удалась (%s) — "
+                    "периодическая сверка в тике поправит", str(e)[:60])
+    try:
+        await asyncio.to_thread(ex.ensure_position_mode, False)  # ONE-WAY
+    except Exception as e:
+        log.warning("проверка режима позиций не удалась (%s) — "
+                    "продолжаю, входы сами поймают ошибку режима",
+                    str(e)[:60])
 
     tasks = []
     ml5h: Ml5hEngine | None = None

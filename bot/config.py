@@ -82,7 +82,10 @@ class ML5HConfig(BaseModel):
 
 
 class LobConfig(BaseModel):
-    enabled: bool = True
+    # 30.11: дефолт ВЫКЛ — полигон, не бой (в .env.example тоже 0).
+    # Раньше дефолт True: потерянный .env поднимал бы стакан со всеми
+    # его известными болячками
+    enabled: bool = False
     symbols: list[str] = []   # пусто = ВСЕ живые USDC-перпетуалы (авто с биржи)
     model_path: Path = ROOT / "models" / "lob.txt"
     gate: float = 0.62
