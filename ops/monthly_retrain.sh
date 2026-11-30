@@ -11,6 +11,10 @@
 # окно завершено без COMPLETE -> стоп цикла; свежесть паспорта Бури
 # проверяется по trained_at = сегодня; путь проекта из USDC_ROOT; замок.
 ROOT="${USDC_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+source "$ROOT/ops/vps.env" 2>/dev/null
+VPS="${VPS_SSH:-$VPS}"     # адрес сервера: ops/vps.env
+REAL="${USDC_REAL_DIR:-/root/usdc-real}"  # боевой том на сервере
+
 exec 9>/tmp/monthly_retrain.lock
 flock -n 9 || { echo "уже идёт"; exit 0; }
 set -e
@@ -66,9 +70,9 @@ fi
 VERDICT=$(python3 -c "import json; print(json.load(open('/tmp/wide_out/report.json')).get('verdict', False))" 2>/dev/null || echo False)
 if [ "$VERDICT" = "True" ] && [ -f /tmp/wide_out/ml5h.txt ]; then
   cp /tmp/wide_out/ml5h.txt /tmp/wide_out/ml5h_meta.json "$ROOT/models/"
-  scp -q "$ROOT/models/ml5h.txt" "$ROOT/models/ml5h_meta.json" root@159.65.133.26:/root/usdc-real/data/models/ \
+  scp -q "$ROOT/models/ml5h.txt" "$ROOT/models/ml5h_meta.json" $VPS:$REAL/data/models/ \
     || { notify "❌ Месячный цикл: не смог доставить модель на сервер (scp) — НА СЕРВЕРЕ СТАРАЯ, локально новая. Повторить вручную!"; exit 1; }
-  ssh root@159.65.133.26 'docker restart unified-real' >/dev/null 2>&1
+  ssh $VPS 'docker restart unified-real' >/dev/null 2>&1
   notify "🧠✅ Буря сдала месячный экзамен — новая модель УЖЕ на сервере"
 else
   notify "🧠⚠️ Буря НЕ сдала месячный экзамен — остаётся текущая модель"
@@ -86,9 +90,9 @@ rm -rf /tmp/meta_cyc && mkdir -p /tmp/meta_cyc
 python3 -m kaggle kernels output sewerted/usdc-storm-meta -p /tmp/meta_cyc >/dev/null 2>&1
 if [ -f /tmp/meta_cyc/meta.txt ]; then
   cp /tmp/meta_cyc/meta.txt "$ROOT/models/meta.txt"
-  scp -q "$ROOT/models/meta.txt" root@159.65.133.26:/root/usdc-real/data/models/meta.txt \
+  scp -q "$ROOT/models/meta.txt" $VPS:$REAL/data/models/meta.txt \
     || { notify "⚠️ Мета: не смог доставить на сервер — работает предыдущая"; exit 1; }
-  ssh root@159.65.133.26 'docker restart unified-real' >/dev/null 2>&1
+  ssh $VPS 'docker restart unified-real' >/dev/null 2>&1
   notify "🧠✅ Мета переучена на свежей истории — развезена, бот перезапущен"
 else
   notify "⚠️ Мета: файл не получен — работает предыдущая"
@@ -101,8 +105,8 @@ if git status --porcelain models/ | grep -q .; then
   git -c user.name=iek -c user.email=iek@local \
       commit -q -m "месячное переобучение $(date -u +%F): модели в репо"
   git bundle create /tmp/usdc_models.bundle main
-  scp -q /tmp/usdc_models.bundle root@159.65.133.26:/tmp/
-  ssh root@159.65.133.26 'cd ~/usdc && git pull -q /tmp/usdc_models.bundle main && git push -q origin main; git reflog expire --expire=now --all; git gc --prune=now --quiet; rm -f /tmp/usdc_models.bundle' >/dev/null 2>&1 \
+  scp -q /tmp/usdc_models.bundle $VPS:/tmp/
+  ssh $VPS 'cd ~/usdc && git pull -q /tmp/usdc_models.bundle main && git push -q origin main; git reflog expire --expire=now --all; git gc --prune=now --quiet; rm -f /tmp/usdc_models.bundle' >/dev/null 2>&1 \
     && notify "📦 Модели синкнуты в репозитарий" \
     || notify "⚠️ Синк моделей в репо не прошёл — повторить вручную"
   rm -f /tmp/usdc_models.bundle

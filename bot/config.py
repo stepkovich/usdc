@@ -62,9 +62,8 @@ class ML5HConfig(BaseModel):
     hold_bars: int = 10              # 10 x 30м = 5 часов
     bar_minutes: int = 30
     warmup_bars: int = 1000          # 30м-баров истории на старте
-    risk_pct: Decimal = Decimal("0.0015")          # (не используется — см. notional_pct)
-    buffer_pct: Decimal = Decimal("0.02")     # (не используется — см. notional_pct)
-    notional_cap_pct: Decimal = Decimal("0.02")     # (не используется — см. notional_pct)
+    bar_buffer: int = 1200           # сколько баров держать в памяти на монету
+    bar_grace_ms: int = 5000         # ждать после границы бара — честное закрытие
     notional_pct: Decimal = Decimal("0.10")   # доля от ПЛЕЧЕВОЙ ЁМКОСТИ пула (v3 02.11)
     margin_pool_pct: Decimal = Decimal("0.5") # пул = половина баланса
     min_notional_buffer: Decimal = Decimal("1.1")  # пол = биржевой MIN_NOTIONAL × 1.1 (монеты с дорогим мин-лотом пропускаются — решение владельца 02.11)
@@ -82,22 +81,22 @@ class ML5HConfig(BaseModel):
 
 
 class LobConfig(BaseModel):
-    # 30.11: дефолт ВЫКЛ — полигон, не бой (в .env.example тоже 0).
-    # Раньше дефолт True: потерянный .env поднимал бы стакан со всеми
-    # его известными болячками
+    # Полигон «Спринтер» (стакан). 30.11: дефолт ВЫКЛ — полигон, не бой
+    # (в .env.example тоже 0). Раньше дефолт True: потерянный .env поднимал
+    # бы стакан со всеми его известными болячками.
     enabled: bool = False
     symbols: list[str] = []   # пусто = ВСЕ живые USDC-перпетуалы (авто с биржи)
-    model_path: Path = ROOT / "models" / "lob.txt"
+    model_path: Path = ROOT / "data" / "lob" / "model.txt"
+    db_path: Path = ROOT / "data" / "lob" / "lob.db"
     gate: float = 0.62
-    hold_s: int = 300
-    row_ms: int = 500                # частота пачек биржи — пишем каждую
-    hot_hours: int = 6
-    archive_days: int = 2
-    first_train_h: int = 6           # часов данных до первой тренировки
-    retrain_at_utc: tuple[int, int] = (0, 15)
+    hold_s: int = 300                # секунд в позиции (будильник)
+    row_ms: int = 500                # шаг записи признаков стакана
+    hot_hours: int = 6               # горячий хвост в sqlite
+    archive_days: int = 5            # ротация parquet-архива (сутки)
     risk_pct: Decimal = Decimal("0.0015")
-    buffer_spread_mult: int = 3      # оценочный убыток = 3 x спред
-    min_buffer_bp: int = 3
+    buffer_spread_mult: int = 3      # оценочный убыток = N x спред
+    min_buffer_bp: int = 3           # ...но не меньше этого числа бп
+    max_notional: Decimal = Decimal("25")   # потолок номинала сделки
     max_slots: int = 3
     entry_ttl_s: int = 60
     exit_ttl_s: int = 45
@@ -105,10 +104,8 @@ class LobConfig(BaseModel):
     emergency_stop_pct: Decimal = Decimal("0.15")  # аварийный выход (флеш-краш защита)
     risk_usdc: Decimal = Decimal("0")              # риск НА СДЕЛКУ в деньгах (0 = процентный)
     day_cap_usdc: Decimal = Decimal("0")           # дневной кап в деньгах (0 = процентный)
-    quiet_filter: bool = True                      # фильтр «тихая треть» (рентген 12.10)
-    meta_gate: bool = False                        # мета-подтверждение (12.10, идея владельца)
-    taker_fallback: bool = False                   # демо: мейкер не взялся за TTL -> вход по рынку
-    meta_model_path: Path = ROOT / "data" / "models" / "meta.txt"
+    day_cap_pct: Decimal = Decimal("0.005")        # дневной кап процентом баланса
+    recon_s: int = 600                # интервал сверки с биржей
 
 
 class Config(BaseModel):
@@ -124,6 +121,21 @@ class Config(BaseModel):
     lob: LobConfig = LobConfig()
 
     daily_cap_pct: Decimal = Decimal("0.04")   # дневной кап 4% баланса (02.11: ~2 стопа/день)
+
+    # --- сервисные ручки (30.11: всё, что было константами в коде) ------
+    exec_timeout_ms: int = 5000       # таймаут REST-запроса к бирже
+    exec_retries: int = 3             # повторы REST на уровне SDK
+    exec_backoff_ms: int = 1000       # пауза между повторами SDK
+    rest_page_limit: int = 1000       # страниц/строк за запрос истории
+    own_orders_limit: int = 50        # глубина поиска «своего» входа
+    history_window_h: int = 6         # окно «чья позиция/чей PnL», часов
+    recon_interval_s: int = 600       # сверка позиций с биржей
+    timesync_interval_s: int = 900    # сверка часов с биржей
+    balance_retry_s: int = 120        # перечитывать нулевой баланс раз в N с
+    day_cache_s: int = 120            # кэш дневного PnL с биржи
+    close_alert_s: int = 300          # троттлинг алертов «закрытие не прошло»
+    log_max_mb: int = 10              # ротация лога: размер файла
+    log_backups: int = 2              # ротация лога: сколько копий
 
     @property
     def exec_rest_url(self) -> str:
@@ -186,7 +198,71 @@ class Config(BaseModel):
                 os.environ["ML5H_EMERGENCY_STOP_PCT"])
         if os.environ.get("DAILY_CAP_PCT"):
             cfg.daily_cap_pct = Decimal(os.environ["DAILY_CAP_PCT"])
-        cfg.lob.enabled = os.environ.get("LOB_ENABLED", "1") == "1"
+        # 30.11: безопасный дефолт НЕ перебивается from_env (раньше здесь
+        # стояло "1" — дефолт класса True игнорировался)
+        cfg.lob.enabled = os.environ.get("LOB_ENABLED", "0") == "1"
+        # --- сервисные ручки (30.11) ---
+        if os.environ.get("EXEC_TIMEOUT_MS"):
+            cfg.exec_timeout_ms = int(os.environ["EXEC_TIMEOUT_MS"])
+        if os.environ.get("EXEC_RETRIES"):
+            cfg.exec_retries = int(os.environ["EXEC_RETRIES"])
+        if os.environ.get("EXEC_BACKOFF_MS"):
+            cfg.exec_backoff_ms = int(os.environ["EXEC_BACKOFF_MS"])
+        if os.environ.get("REST_PAGE_LIMIT"):
+            cfg.rest_page_limit = int(os.environ["REST_PAGE_LIMIT"])
+        if os.environ.get("OWN_ORDERS_LIMIT"):
+            cfg.own_orders_limit = int(os.environ["OWN_ORDERS_LIMIT"])
+        if os.environ.get("HISTORY_WINDOW_H"):
+            cfg.history_window_h = int(os.environ["HISTORY_WINDOW_H"])
+        if os.environ.get("RECON_INTERVAL_S"):
+            cfg.recon_interval_s = int(os.environ["RECON_INTERVAL_S"])
+        if os.environ.get("TIMESYNC_INTERVAL_S"):
+            cfg.timesync_interval_s = int(os.environ["TIMESYNC_INTERVAL_S"])
+        if os.environ.get("BALANCE_RETRY_S"):
+            cfg.balance_retry_s = int(os.environ["BALANCE_RETRY_S"])
+        if os.environ.get("DAY_CACHE_S"):
+            cfg.day_cache_s = int(os.environ["DAY_CACHE_S"])
+        if os.environ.get("CLOSE_ALERT_S"):
+            cfg.close_alert_s = int(os.environ["CLOSE_ALERT_S"])
+        if os.environ.get("LOG_MAX_MB"):
+            cfg.log_max_mb = int(os.environ["LOG_MAX_MB"])
+        if os.environ.get("LOG_BACKUPS"):
+            cfg.log_backups = int(os.environ["LOG_BACKUPS"])
+        if os.environ.get("ML5H_BAR_BUFFER"):
+            cfg.ml5h.bar_buffer = int(os.environ["ML5H_BAR_BUFFER"])
+        if os.environ.get("ML5H_BAR_GRACE_MS"):
+            cfg.ml5h.bar_grace_ms = int(os.environ["ML5H_BAR_GRACE_MS"])
+        # --- спринтер: константы движка -> env (30.11) ---
+        if os.environ.get("LOB_GATE"):
+            cfg.lob.gate = float(os.environ["LOB_GATE"])
+        if os.environ.get("LOB_HOLD_S"):
+            cfg.lob.hold_s = int(os.environ["LOB_HOLD_S"])
+        if os.environ.get("LOB_ROW_MS"):
+            cfg.lob.row_ms = int(os.environ["LOB_ROW_MS"])
+        if os.environ.get("LOB_HOT_HOURS"):
+            cfg.lob.hot_hours = int(os.environ["LOB_HOT_HOURS"])
+        if os.environ.get("LOB_ARCHIVE_DAYS"):
+            cfg.lob.archive_days = int(os.environ["LOB_ARCHIVE_DAYS"])
+        if os.environ.get("LOB_RISK_PCT"):
+            cfg.lob.risk_pct = Decimal(os.environ["LOB_RISK_PCT"])
+        if os.environ.get("LOB_BUFFER_SPREAD_MULT"):
+            cfg.lob.buffer_spread_mult = int(os.environ["LOB_BUFFER_SPREAD_MULT"])
+        if os.environ.get("LOB_MIN_BUFFER_BP"):
+            cfg.lob.min_buffer_bp = int(os.environ["LOB_MIN_BUFFER_BP"])
+        if os.environ.get("LOB_MAX_NOTIONAL"):
+            cfg.lob.max_notional = Decimal(os.environ["LOB_MAX_NOTIONAL"])
+        if os.environ.get("LOB_MAX_SLOTS"):
+            cfg.lob.max_slots = int(os.environ["LOB_MAX_SLOTS"])
+        if os.environ.get("LOB_ENTRY_TTL_S"):
+            cfg.lob.entry_ttl_s = int(os.environ["LOB_ENTRY_TTL_S"])
+        if os.environ.get("LOB_EXIT_TTL_S"):
+            cfg.lob.exit_ttl_s = int(os.environ["LOB_EXIT_TTL_S"])
+        if os.environ.get("LOB_LEVERAGE"):
+            cfg.lob.leverage = int(os.environ["LOB_LEVERAGE"])
+        if os.environ.get("LOB_DAY_CAP_PCT"):
+            cfg.lob.day_cap_pct = Decimal(os.environ["LOB_DAY_CAP_PCT"])
+        if os.environ.get("LOB_RECON_S"):
+            cfg.lob.recon_s = int(os.environ["LOB_RECON_S"])
         if os.environ.get("ML5H_SYMBOLS"):
             cfg.ml5h.symbols = [s.strip().upper() for s in
                                 os.environ["ML5H_SYMBOLS"].split(",") if s.strip()]

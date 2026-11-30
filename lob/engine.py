@@ -40,24 +40,39 @@ from binance_common.errors import Error as BinanceError
 
 log = logging.getLogger("lob.engine")
 ROOT = Path(__file__).resolve().parent.parent
+# 30.11: пути/константы из LobConfig (env LOB_*), дефолты = прежние
+# значения. Константы ниже — алиасы-дефолты ДО загрузки конфига.
+_cfg = None  # проставляется LobBot.__init__ (set_config)
+
+def set_config(cfg_lob) -> None:
+    """Единая точка: движок и рекордер читают LobConfig, а не свои
+    константы (раньше было «две истины» — правка конфига молча
+    игнорировалась)."""
+    global DB, MODEL, GATE, HOLD_S, RISK_PCT, DAY_CAP_PCT, MAX_NOTIONAL, \
+        MAX_SLOTS, ENTRY_TTL_S, EXIT_TTL_S, RECON_S
+    DB = cfg_lob.db_path
+    MODEL = cfg_lob.model_path
+    GATE = cfg_lob.gate
+    HOLD_S = cfg_lob.hold_s
+    RISK_PCT = cfg_lob.risk_pct
+    DAY_CAP_PCT = cfg_lob.day_cap_pct
+    MAX_NOTIONAL = cfg_lob.max_notional
+    MAX_SLOTS = cfg_lob.max_slots
+    ENTRY_TTL_S = cfg_lob.entry_ttl_s
+    EXIT_TTL_S = cfg_lob.exit_ttl_s
+    RECON_S = cfg_lob.recon_s
+
 DB = ROOT / "data" / "lob" / "lob.db"
 MODEL = ROOT / "data" / "lob" / "model.txt"
-
 GATE = 0.62
 HOLD_S = 300
 RISK_PCT = Decimal("0.0015")      # риск одной сделки, доля баланса
 DAY_CAP_PCT = Decimal("0.005")    # дневной кап убытка, доля баланса
-# 300 лопнуло дважды (CRV -1.06, TIA -8.96 = 90x риска 0.10): буфер
-# "ход = 3x спред" на узких спредах даёт нотариал до 300, а рынок ходит
-# 30-70x спреда. 25 ограничивает хвост ~1.4 USDC даже при ходе -5.5%.
-MAX_NOTIONAL = Decimal("25")
-MIN_NOTIONAL = Decimal("8")
+MAX_NOTIONAL = Decimal("25")      # 300 лопнуло дважды (CRV/TIA 09-10.10)
 MAX_SLOTS = 3
 ENTRY_TTL_S = 60
 EXIT_TTL_S = 45
 RECON_S = 600
-FIRST_TRAIN_H = 6
-RETRAIN_AT = (0, 15)              # 00:15 UTC
 
 FEATS = ["spread_bp", "microprice_rel", "imb5", "imb10", "imb20",
          "flow10_buy", "flow10_sell", "flow60_buy", "flow60_sell",
@@ -78,6 +93,7 @@ def api_code(e):
 
 class LobBot:
     def __init__(self, cfg, ex):
+        set_config(cfg.lob)   # 30.11: константы движка = LobConfig (env LOB_*)
         self.feats = list(FEATS)
         self.cfg = cfg
         self.lob = cfg.lob
@@ -155,7 +171,7 @@ class LobBot:
             for attempt in range(2):
                 try:
                     self.client.rest_api.change_initial_leverage(
-                        symbol=sym, leverage=3)
+                        symbol=sym, leverage=self.lob.leverage)
                     break
                 except BinanceError as e:
                     if api_code(e) == -1021 and attempt == 0:
@@ -653,48 +669,6 @@ class LobBot:
         if time.time() - pos["entry_ts"] >= HOLD_S:
             self.close_position(sym, pos, maker=True)
 
-    # ---------- главный шаг ----------
-    def step(self) -> None:
-        now = datetime.now(timezone.utc)
-        if now.date() != self.day_key:
-            self.day_key = now.date()
-            self.day_pnl = Decimal(0)
-            self.refresh_balance()
-        self.maybe_train(now)
-        if time.time() - self.last_recon >= RECON_S:
-            self.last_recon = time.time()
-            self.recon()
-        if self.day_pnl <= -self.balance * DAY_CAP_PCT:
-            return
-        for sym in self.SYMS:
-            self.manage(sym)
-        if self.model is None:
-            self.try_load_model()      # только пока модели нет: без этого
-        if self.model is None:         # условия json перечитывался каждый тик
-            return
-        slots = len(self.pos) + len(self.pending)
-        if slots >= MAX_SLOTS:
-            return
-        for sym in self.SYMS:
-            if sym in self.pos or sym in self.pending or slots >= MAX_SLOTS:
-                continue
-            fr = self.feat_row(sym)
-            if not fr:
-                continue
-            x, mid, _ts = fr
-            p = float(self.model.predict(np.array([[x[f] for f in self.feats]]))[0])
-            acted = ""
-            if p >= GATE:
-                self.open_position(sym, "BUY", p, mid, x["spread_bp"])
-                acted = "LONG"
-                slots += 1
-            elif p <= 1 - GATE:
-                self.open_position(sym, "SELL", p, mid, x["spread_bp"])
-                acted = "SHORT"
-                slots += 1
-            elif p >= 0.58 or p <= 0.42:
-                self.log_signal(sym, p, mid, "", None)
-
 
     async def run_loop(self) -> None:
         """Боевой цикл: шаг каждые 2 секунды, дневной кап 0.5% баланса."""
@@ -758,29 +732,3 @@ class LobBot:
             await asyncio.sleep(2)
 
 
-async def main() -> None:
-    timesync.install()
-    bot = LobBot()
-    try:
-        off = await asyncio.to_thread(timesync.measure, bot.client.rest_api)
-        log.info("время: офсет к бирже %+d мс", off)
-    except Exception as e:
-        log.warning("timesync: %s", e)
-    bot.setup()
-    bot.recon()
-    bot.try_load_model()
-    log.info("лоб-бот запущен: gate %.2f, hold %ds, риск %s/сделка, "
-             "модель %s", GATE, HOLD_S, RISK_PCT * 100,
-             "есть" if bot.model else "ждёт данных")
-    while True:
-        try:
-            bot.step()
-        except Exception:
-            log.exception("step")
-        await asyncio.sleep(2)
-
-
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO,
-                        format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    asyncio.run(main())

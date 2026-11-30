@@ -47,15 +47,23 @@ JDIR = ROOT / "ops" / "judge"
 KCACHE = JDIR / "klines"
 JDIR.mkdir(exist_ok=True, parents=True)
 PANEL = ROOT / "data_cache_30m"
-PANEL_FROM = date(2026, 9, 27)          # кеш панели кончается ~28.09
-NEED_BARS = 1500                        # 31 день: запас для окон + оборот 30д
+PANEL_FROM = date.fromisoformat(os.environ.get(
+    "JUDGE_PANEL_FROM", "2026-09-27"))   # с какой даты копим кеш панели
+NEED_BARS = int(os.environ.get("JUDGE_NEED_BARS", "1500"))
+WORKERS = int(os.environ.get("JUDGE_WORKERS", "16"))   # потоки скачивания
 
 META = json.load(open(ROOT / "models" / "ml5h_meta.json"))
 FEATS = list(META["features"])
 GATE = float(META.get("gate", 0.65))
 SYMS = [s for s in META["symbols"] if s != "BTCUSDT"] + ["BTCUSDT"]
 model = lgb.Booster(model_file=str(ROOT / "models" / "ml5h.txt"))
-META_PATH = JDIR / "meta.txt"
+# 30.11: мета судьи = ТА ЖЕ, что у бота (models/meta.txt, её кладёт
+# месячный конвейер), а не осиротевший ops/judge/meta.txt (снесён
+# 02.11 — после этого мета-вето судьи молча исчезло). Запасной путь —
+# старый, если models/meta.txt не приехал.
+META_PATH = ROOT / "models" / "meta.txt"
+if not META_PATH.exists():
+    META_PATH = JDIR / "meta.txt"
 meta_model = None
 if META_PATH.exists():
     meta_model = lgb.Booster(model_file=str(META_PATH))
@@ -95,7 +103,7 @@ def download_days(days: list[date], syms: list[str]) -> None:
     if not jobs:
         return
     t0 = time.time()
-    with ThreadPoolExecutor(16) as ex:
+    with ThreadPoolExecutor(WORKERS) as ex:
         list(ex.map(lambda j: fetch_one(*j), jobs))
     got = sum(1 for s, d in jobs if csv_path(s, d).exists())
     print(f"докачано {got}/{len(jobs)} пакетов за {time.time()-t0:.0f}с",

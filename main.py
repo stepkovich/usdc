@@ -69,16 +69,19 @@ async def hourly_report(cfg: Config, ml5h: Ml5hEngine, lob: LobBot) -> None:
 
 
 async def main() -> None:
-    log_path = Path(os.environ.get("BOT_LOG_PATH", ROOT / "data" / "bot.log"))
+    # конфиг ДО лога: чтобы LOG_MAX_MB/LOG_BACKUPS из .env работали сразу
+    # (ошибка конфига уйдёт в консоль/docker logs до инициализации файла)
+    cfg = Config.from_env(ROOT)
+    log_path = Path(os.environ.get("BOT_LOG_PATH", str(cfg.data_dir / "bot.log")))
     log_path.parent.mkdir(parents=True, exist_ok=True)
     from logging.handlers import RotatingFileHandler
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
         handlers=[logging.StreamHandler(),
-                  RotatingFileHandler(log_path, maxBytes=10 * 1024 * 1024,
-                                      backupCount=2)])
-    cfg = Config.from_env(ROOT)
+                  RotatingFileHandler(log_path,
+                                      maxBytes=cfg.log_max_mb * 1024 * 1024,
+                                      backupCount=cfg.log_backups)])
     (cfg.data_dir / "lob" / "archive").mkdir(parents=True, exist_ok=True)
     if cfg.telegram_token and cfg.telegram_chat_id:
         tg.init(cfg.telegram_token, cfg.telegram_chat_id,
@@ -113,6 +116,7 @@ async def main() -> None:
         log.info("ML-5Ч: %d символов USDT", len(ml5h.symbols))
     if cfg.lob.enabled:
         lob = LobBot(cfg, ex)
+        lob_recorder.set_config(cfg.lob)   # 30.11: параметры записи из env
         await asyncio.to_thread(lob.setup)
         lob.try_load_model()
         tasks.append(asyncio.create_task(lob_recorder.run(lob.SYMS)))

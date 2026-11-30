@@ -6,7 +6,9 @@
 # забирались артефакты ПРОШЛОЙ версии — старый verdict=True ставил
 # старую модель как «новую»), свежесть паспорта по trained_at,
 # окна 40/150/540 мин, flock, scp-алерт.
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="${USDC_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+REAL="${USDC_REAL_DIR:-$REAL}"  # боевой том на сервере
+
 exec 9>/tmp/retrain_server.lock
 flock -n 9 || { echo "уже идёт"; exit 0; }
 set -e
@@ -57,8 +59,8 @@ if [ "$TA" != "$TODAY" ]; then
 fi
 VERDICT=$(python3 -c "import json; print(json.load(open('/tmp/wide_out/report.json')).get('verdict', False))" 2>/dev/null || echo False)
 if [ "$VERDICT" = "True" ] && [ -f /tmp/wide_out/ml5h.txt ]; then
-  cp /tmp/wide_out/ml5h.txt /tmp/wide_out/ml5h_meta.json /root/usdc-real/data/models/
-  [ -f /tmp/wide_out/calibration.json ] && cp /tmp/wide_out/calibration.json /root/usdc-real/data/models/
+  cp /tmp/wide_out/ml5h.txt /tmp/wide_out/ml5h_meta.json $REAL/data/models/
+  [ -f /tmp/wide_out/calibration.json ] && cp /tmp/wide_out/calibration.json $REAL/data/models/
   # (г) git-архив всеми файлами — иначе декабрьский коммит собрал бы «франкенштейна»
   cp /tmp/wide_out/ml5h.txt /tmp/wide_out/ml5h_meta.json "$ROOT/models/"
   [ -f /tmp/wide_out/calibration.json ] && cp /tmp/wide_out/calibration.json "$ROOT/models/"
@@ -77,7 +79,7 @@ wait_kernel sewerted/usdc-storm-meta 540 \
 rm -rf /tmp/meta_cyc && mkdir -p /tmp/meta_cyc
 python3 -m kaggle kernels output sewerted/usdc-storm-meta -p /tmp/meta_cyc >/dev/null 2>&1
 if [ -f /tmp/meta_cyc/meta.txt ]; then
-  cp /tmp/meta_cyc/meta.txt /root/usdc-real/data/models/meta.txt
+  cp /tmp/meta_cyc/meta.txt $REAL/data/models/meta.txt
   cp /tmp/meta_cyc/meta.txt "$ROOT/models/meta.txt"
   # отчёт кёрнела (вердикт/фолды) в архив
   [ -f /tmp/meta_cyc/report.json ] && cp /tmp/meta_cyc/report.json "$ROOT/models/meta_report.json"

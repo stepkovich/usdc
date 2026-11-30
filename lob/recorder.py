@@ -43,10 +43,19 @@ log = logging.getLogger("lob.recorder")
 ROOT = Path(__file__).resolve().parent.parent
 DB = ROOT / "data" / "lob" / "lob.db"
 PARQUET_DIR = ROOT / "data" / "lob" / "archive"
-N_DAYS_KEEP = 5
-HOT_HOURS = 6
-ROW_MS = 500
+N_DAYS_KEEP = 5                   # ротация parquet, суток
+HOT_HOURS = 6                     # горячий хвост в sqlite, часов
+ROW_MS = 500                      # шаг записи признаков, мс
 UNIVERSE: list[str] = []          # задаётся из конфига (lob.engine)
+
+def set_config(cfg_lob) -> None:
+    """30.11: параметры записи из LobConfig (env LOB_*), а не хардкод."""
+    global DB, PARQUET_DIR, N_DAYS_KEEP, HOT_HOURS, ROW_MS
+    DB = cfg_lob.db_path
+    PARQUET_DIR = cfg_lob.db_path.parent / "archive"
+    N_DAYS_KEEP = cfg_lob.archive_days
+    HOT_HOURS = cfg_lob.hot_hours
+    ROW_MS = cfg_lob.row_ms
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS feat (

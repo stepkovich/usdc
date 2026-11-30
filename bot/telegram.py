@@ -3,6 +3,7 @@
 Настройка через .env: TELEGRAM_TOKEN, TELEGRAM_CHAT_ID"""
 import asyncio
 import logging
+import os
 
 import aiohttp
 
@@ -31,7 +32,9 @@ async def send(text: str) -> None:
             async with s.post(
                 f"https://api.telegram.org/bot{TOKEN}/sendMessage",
                 json={"chat_id": CHAT_ID, "text": text, "parse_mode": "HTML"},
-                timeout=aiohttp.ClientTimeout(total=10),
+                timeout=aiohttp.ClientTimeout(
+                    total=int(os.environ.get(
+                        "TELEGRAM_TIMEOUT_S", "10"))),
             ) as r:
                 res = await r.json()
                 if not res.get("ok"):
@@ -58,26 +61,3 @@ def fire(text: str) -> None:
 
 # --- Форматированные уведомления ---
 
-def notify_entry(symbol: str, side: str, size: float, price: str) -> None:
-    emoji = "🟢" if side == "LONG" else "🔴"
-    fire(f"{emoji} <b>ВХОД {symbol} {side}</b>\n"
-         f"Размер: {size:.2f} USDC @ {price}")
-
-
-def notify_tp(symbol: str, pnl: float, dur_h: float) -> None:
-    fire(f"✅ <b>TP {symbol}</b> +{pnl:.2f} USDC\n"
-         f"Время в позиции: {dur_h:.1f} ч")
-
-
-def notify_stop(symbol: str, pnl: float, dur_h: float) -> None:
-    fire(f"🔴 <b>СТОП {symbol}</b> {pnl:.2f} USDC\n"
-         f"Время в позиции: {dur_h:.1f} ч")
-
-
-def notify_daily(n: int, wins: int, pnl: float) -> None:
-    fire(f"📊 <b>Итог дня</b>: {n} сделок, {wins} в плюс, "
-         f"PnL {pnl:+.2f} USDC")
-
-
-def notify_error(text: str) -> None:
-    fire(f"⚠️ {text}")

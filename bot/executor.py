@@ -75,12 +75,12 @@ class Executor:
         self.cfg = cfg
         self.filters = filters
         self.hedge_mode = False            # подтверждается в ensure_position_mode()
-        self.leverage_set: dict[str, int] = {}
         self.client = DerivativesTradingUsdsFutures(
             config_rest_api=ConfigurationRestAPI(
                 api_key=cfg.api_key, api_secret=cfg.api_secret,
                 base_path=cfg.exec_rest_url,
-                timeout=5000, retries=3, backoff=1000, **_proxy_kwargs()))
+                timeout=cfg.exec_timeout_ms, retries=cfg.exec_retries,
+                backoff=cfg.exec_backoff_ms, **_proxy_kwargs()))
         # РЫНОЧНЫЕ данные — всегда мейннет (публичные): свечи и стакан
         # для признаков/решений должны совпадать с обучением на реале.
         # Исполнение (ордера/позиции/баланс) — по режиму (демо).
@@ -88,10 +88,8 @@ class Executor:
             config_rest_api=ConfigurationRestAPI(
                 api_key=cfg.api_key, api_secret=cfg.api_secret,
                 base_path="https://fapi.binance.com",
-                timeout=5000, retries=3, backoff=1000, **_proxy_kwargs()))
-
-    def _run(self, fn, *a, **kw):
-        return asyncio.to_thread(fn, *a, **kw)
+                timeout=cfg.exec_timeout_ms, retries=cfg.exec_retries,
+                backoff=cfg.exec_backoff_ms, **_proxy_kwargs()))
 
     def _pside(self, side: str) -> str | None:
         """Hedge mode: LONG/SHORT (сторона позиции). One-way: параметр не шлём."""
@@ -138,22 +136,16 @@ class Executor:
                    for p in conf_d.get("positions", [])}
         for s in symbols:
             if current.get(s) == lev:
-                self.leverage_set[s] = lev
                 continue
             try:
                 self.client.rest_api.change_initial_leverage(
                     symbol=s, leverage=lev)
-                self.leverage_set[s] = lev
             except BinanceError as e:
-                code = api_code(e)
                 log.error("плечо %s -> %sx не установлено (код %s): %s",
-                          s, lev, code, e)
-                if s in current:
-                    self.leverage_set[s] = current[s]
+                          s, lev, api_code(e), e)
             except Exception as e:
                 log.error("плечо %s: %s", s, e)
-        log.info("плечо: установлено/подтверждено для %d/%d пар",
-                 len(self.leverage_set), len(symbols))
+        log.info("плечо: проверено %d пар (целевое %sx)", len(symbols), lev)
 
     def setup_symbol(self, symbol: str) -> None:
         try:
@@ -352,12 +344,13 @@ class Executor:
         прочитаны, нашей метки нет); "unknown" — биржа не ответила
         (владелец 30.11: в этом случае позицию НЕ закрывать вслепую)."""
         want = "BUY" if amt > 0 else "SELL"
-        start = int((time.time() - 6 * 3600) * 1000)
+        start = int((time.time() - self.cfg.history_window_h * 3600) * 1000)
         rows = None
         for _ in range(3):
             try:
                 r = self.client.rest_api.all_orders(
-                    symbol=symbol, start_time=start, limit=50)
+                    symbol=symbol, start_time=start,
+                    limit=self.cfg.own_orders_limit)
                 rows = r.data()
                 rows = getattr(rows, "actual_instance", rows)
                 break
@@ -393,7 +386,8 @@ class Executor:
                 continue
             if side != want:
                 continue
-            if ts <= 0 or time.time() - ts / 1000 > 6 * 3600:
+            if ts <= 0 or (time.time() - ts / 1000
+                           > self.cfg.history_window_h * 3600):
                 continue
             if best is None or ts > best["ts"]:
                 best = {"ts": ts / 1000.0, "px": px}
@@ -433,7 +427,7 @@ class Executor:
         try:
             r = self.client.rest_api.get_income_history(
                 symbol=symbol, income_type="REALIZED_PNL",
-                start_time=since_ms, limit=1000).data()
+                start_time=since_ms, limit=self.cfg.rest_page_limit).data()
             rows = getattr(r, "root", None) or r
             total = Decimal("0")
             for e in rows:
@@ -443,7 +437,7 @@ class Executor:
             try:
                 r2 = self.client.rest_api.get_income_history(
                     symbol=symbol, income_type="COMMISSION",
-                    start_time=since_ms, limit=1000).data()
+                    start_time=since_ms, limit=self.cfg.rest_page_limit).data()
                 rows2 = getattr(r2, "root", None) or r2
                 for e in rows2:
                     d = e.model_dump(by_alias=True) \
@@ -462,7 +456,7 @@ class Executor:
         если биржа не ответила — не фантазируем."""
         try:
             r = self.client.rest_api.get_income_history(
-                symbol=symbol, start_time=since_ms, limit=1000).data()
+                symbol=symbol, start_time=since_ms, limit=self.cfg.rest_page_limit).data()
             rows = getattr(r, "root", None) or r
             out = []
             for e in rows:
@@ -529,18 +523,6 @@ class Executor:
             log.warning("cancel %s id=%s: %s", symbol, order_id, e)
             return False
 
-    def query_order_status(self, symbol: str, order_id: int) -> str | None:
-        """Статус заявки от биржи (источник правды): NEW / FILLED / CANCELED..."""
-        try:
-            r = self.client.rest_api.query_order(symbol=symbol, order_id=order_id)
-            d = r.data().model_dump(by_alias=True) if hasattr(r.data(), "model_dump") else {}
-            return d.get("status")
-        except BinanceError as e:
-            if api_code(e) == -2013:       # Order does not exist
-                return None
-            log.warning("query_order %s id=%s: %s", symbol, order_id, e)
-            return None
-
     def cancel_algo_order(self, symbol: str, algo_id: int) -> bool:
         try:
             self.client.rest_api.cancel_algo_order(algo_id=algo_id)
@@ -585,52 +567,6 @@ class Executor:
             return None
 
     # ---------- дневной PnL по направлениям (биржа = источник правды) ----------
-    def daily_directional_pnl(self, start_ms: int) -> dict:
-        """Авторитетный дневной PnL по направлениям: income history (окно) +
-        userTrades по символам с ненулевым результатом (там есть side).
-        realizedPnl начисляется на ЗАКРЫВАЮЩЕЙ стороне:
-        SELL-заполнение закрыло лонг, BUY-заполнение закрыло шорт."""
-        income = unwrap(self.client.rest_api.get_income_history(
-            income_type="REALIZED_PNL", start_time=start_ms, limit=1000).data())
-        rows = getattr(income, "root", None) or income
-        by_symbol = {}
-        for r in rows:
-            d = r.model_dump(by_alias=True)
-            sym, inc = d.get("symbol", "?"), Decimal(str(d.get("income", "0")))
-            if inc != 0:
-                by_symbol[sym] = by_symbol.get(sym, Decimal(0)) + inc
-        out = {"LONG": Decimal(0), "SHORT": Decimal(0), "symbols": len(by_symbol)}
-        for sym in by_symbol:
-            try:
-                trades = unwrap(self.client.rest_api.account_trade_list(
-                    symbol=sym, start_time=start_ms, limit=1000).data())
-                trows = getattr(trades, "root", None) or trades
-                for t in trows:
-                    d = t.model_dump(by_alias=True) if hasattr(t, "model_dump") else t
-                    rp = Decimal(str(d.get("realizedPnl", "0")))
-                    if rp == 0:
-                        continue
-                    bucket = "LONG" if d.get("side") == "SELL" else "SHORT"
-                    out[bucket] += rp
-            except Exception as e:
-                log.warning("daily_directional_pnl %s: %s", sym, e)
-        return out
-
-    # ---------- реконсиляция ----------
-    def snapshot(self) -> dict:
-        oo = unwrap(self.client.rest_api.current_all_open_orders().data())
-        ao = unwrap(self.client.rest_api.current_all_algo_open_orders().data())
-        pos = unwrap(self.client.rest_api.position_information_v3().data())
-
-        def rows(x):
-            return getattr(x, "root", None) or x
-
-        return {
-            "orders": [o.model_dump(by_alias=True) for o in rows(oo)],
-            "algo": [o.model_dump(by_alias=True) for o in rows(ao)],
-            "positions": [p.model_dump(by_alias=True) for p in rows(pos)],
-        }
-
     def account_wallet_balance(self, asset: str = "USDC") -> Decimal:
         """Кошельковый баланс (включая маржу открытых позиций) — база сайзинга."""
         bal = unwrap(self.client.rest_api.futures_account_balance_v3().data())

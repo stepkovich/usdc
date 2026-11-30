@@ -32,7 +32,6 @@ from ml5h.features import feature_row
 
 log = logging.getLogger("ml5h")
 
-MIN_PRICE = Decimal("0.0001")   # ниже — цена не сериализуется в API
                                 # без «научной записи», биржа даёт -1102
 
 KLINE_COLS = ["open_time", "open", "high", "low", "close", "volume",
@@ -212,7 +211,7 @@ class Ml5hEngine:
         Фикс 30.11: пагинация (лимит 1000 записей/запрос занижал активный
         день) и не-списочный ответ = СБОЙ (раньше молча превращался в
         день = 0 и отключал кап)."""
-        if time.time() - getattr(self, "_day_xchg_ts", 0) < 120:
+        if time.time() - getattr(self, "_day_xchg_ts", 0) < self.cfg.day_cache_s:
             return
         self._day_xchg_ts = time.time()
         if not hasattr(self, "_day_xchg"):
@@ -226,7 +225,7 @@ class Ml5hEngine:
             for _ in range(20):                     # предохранитель цикла
                 r = await asyncio.to_thread(
                     self.ex.client.rest_api.get_income_history,
-                    start_time=cur, limit=1000)
+                    start_time=cur, limit=self.cfg.rest_page_limit)
                 inst = getattr(r.data(), "actual_instance", r.data())
                 if not isinstance(inst, list):
                     raise RuntimeError("биржа вернула не-список дохода")
@@ -241,7 +240,7 @@ class Ml5hEngine:
                         tms = int(getattr(x, "time", 0) or 0)
                     if itype != "TRANSFER":
                         s += amt
-                if len(inst) < 1000:
+                if len(inst) < self.cfg.rest_page_limit:
                     break
                 last = max((tms for tms in
                             ((int(x.get("time") or 0) if isinstance(x, dict)
@@ -266,14 +265,14 @@ class Ml5hEngine:
             self._cap_latched = False      # новая смена — защёлка снята
             self.balance = await asyncio.to_thread(
                 self.ex.account_wallet_balance, "USDT")
-        if time.time() - getattr(self, "_last_recon", 0) >= 600:
+        if time.time() - getattr(self, "_last_recon", 0) >= self.cfg.recon_interval_s:
             self._last_recon = time.time()
             await self.recon()
         # 30.11: часы — с биржей каждые 15 мин. Раньше сверка была один
         # раз при старте и по факту -1021; дрейф часов VPS собирал
         # «шторм рассинхрона». (docstring timesync про «watchdog 15 мин»
         # врал — такой периодической сверки не существовало)
-        if time.time() - getattr(self, "_last_tsync", 0) >= 900:
+        if time.time() - getattr(self, "_last_tsync", 0) >= self.cfg.timesync_interval_s:
             self._last_tsync = time.time()
             try:
                 import bot.timesync as _ts
@@ -288,7 +287,7 @@ class Ml5hEngine:
         # баланс == 0 (старт при бане/сбое) — перечитываем раз в 120с,
         # иначе дневной кап от нулевого баланса ложно душит торговлю
         if self.balance <= 0 and time.time() - getattr(
-                self, "_last_bal_try", 0) >= 120:
+                self, "_last_bal_try", 0) >= self.cfg.balance_retry_s:
             self._last_bal_try = time.time()
             try:
                 self.balance = await asyncio.to_thread(
@@ -321,8 +320,8 @@ class Ml5hEngine:
         if bar_ms == self._last_bar_ms:
             return
         prev_close_boundary = bar_ms * self.c.bar_minutes * 60_000
-        if now.timestamp() * 1000 - prev_close_boundary < 5_000:
-            return                    # ждём 5с после границы — честное закрытие
+        if now.timestamp() * 1000 - prev_close_boundary < self.c.bar_grace_ms:
+            return                # ждём после границы бара — честное закрытие
         self._last_bar_ms = bar_ms
         await self.on_bar()
         # новые символы из обновлённой меты: тёплый старт истории
@@ -376,7 +375,7 @@ class Ml5hEngine:
                 new[c] = pd.to_numeric(new[c], errors="coerce")
             new["open_time"] = new["open_time"].astype(np.int64)
             new.index = pd.to_datetime(new["open_time"], unit="ms")
-            self.bars[sym] = pd.concat([df, new])[-1200:]
+            self.bars[sym] = pd.concat([df, new])[-self.c.bar_buffer:]
         btc = self.bars.get("BTCUSDT")
         self.btc_close = btc["close"] if btc is not None else None
         # 1) оценка ВСЕХ доступных символов бара (только закрытые бары в df)
@@ -576,7 +575,6 @@ class Ml5hEngine:
         if bb <= 0:
             return
         df = self.bars[sym]
-        tick = float(df["close"].iloc[-1]) * 0  # цена — с биржи, не из баров
         qty = self.qty_for(sym, Decimal(str(bb)))
         if qty <= 0:
             log.warning("%s: лот не сошёлся — символ исключён", sym)
@@ -670,7 +668,7 @@ class Ml5hEngine:
         остаётся (биржевой стоп висит), повтор на следующем тике.
         Владелец 30.11: «липовое закрытие = нарушение источника правды»."""
         now = time.time()
-        if now - self._close_fail_ts.get(sym, 0) >= 300:
+        if now - self._close_fail_ts.get(sym, 0) >= self.cfg.close_alert_s:
             self._close_fail_ts[sym] = now
             log.warning("%s: закрытие рынком не прошло — позиция остаётся, "
                         "повтор на следующем тике", sym)

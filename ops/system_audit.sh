@@ -1,9 +1,13 @@
 #!/bin/bash
+# 30.11: пути и порог диска из env (дефолты = как было)
+ROOT="${USDC_ROOT:-/root/usdc}"
+REAL="${USDC_REAL_DIR:-/root/usdc-real}"
+AUDIT_DISK_MIN_MB="${AUDIT_DISK_MIN_MB:-400}"
 # АУДИТ каждые 4 часа: unified-real + amount_bot на этом же сервере + диск.
 set +e
 exec 9>/tmp/system_audit.lock
 flock -n 9 || exit 0
-source /root/usdc/.tg_env 2>/dev/null
+source "$ROOT/.tg_env" 2>/dev/null
 send() { curl -s -o /dev/null -m 20 -X POST "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" -d chat_id="${TELEGRAM_CHAT_ID}" --data-urlencode "text=$1"; }
 FIX=""
 
@@ -18,7 +22,7 @@ import os, time, hashlib, hmac, json, urllib.request
 from urllib.parse import urlencode
 from datetime import datetime, timezone
 env = {}
-for line in open("/root/usdc-real/.env"):
+for line in open(os.environ.get("USDC_REAL_ENV", "/root/usdc-real/.env")):
     line = line.strip()
     if line and not line.startswith("#") and "=" in line:
         k, v = line.split("=", 1); env[k] = v
@@ -34,8 +38,14 @@ for b in signed("/fapi/v3/balance"):
         bal = b["balance"]
 mid = int(datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()*1000)
 # торговый день = сделки+комиссии+фандинг (переводы не считаем — это не торговля)
-day = sum(float(i["income"]) for i in signed("/fapi/v1/income", {"startTime": mid, "limit": 1000})
-          if i["incomeType"] != "TRANSFER")
+day = 0.0; _cur = mid
+for _ in range(20):
+    _rows = signed("/fapi/v1/income", {"startTime": _cur, "limit": 1000})
+    day += sum(float(i["income"]) for i in _rows if i["incomeType"] != "TRANSFER")
+    if len(_rows) < 1000: break
+    _last = max(int(i["time"]) for i in _rows)
+    if _last <= _cur: break
+    _cur = _last + 1
 pos = [p for p in signed("/fapi/v2/positionRisk") if abs(float(p["positionAmt"])) > 0]
 print(f"Баланс: {bal} USDT | день: {day:+.2f} | позиций: {len(pos)}")
 for p in pos[:5]:
@@ -53,7 +63,7 @@ AMT_ST=$(docker inspect -f {{.State.Status}} amount_bot-amountbot-1 2>/dev/null)
 
 # 4) Диск
 DF=$(df --output=avail -BM / | tail -1 | tr -dc "0-9")
-if [ "${DF:-9999}" -lt 400 ]; then
+if [ "${DF:-99999}" -lt "$AUDIT_DISK_MIN_MB" ]; then
   docker image prune -af >/dev/null 2>&1; docker builder prune -af >/dev/null 2>&1
   DF=$(df --output=avail -BM / | tail -1 | tr -dc "0-9"); FIX="$FIX диск-почищен;"
 fi
