@@ -32,8 +32,20 @@ n(принятых) >= 1000 И avg(принятых) > 0. Руки незави�
 ДЕПЛОЙНЫЕ МОДЕЛИ: все пять сохраняются (meta_<рука>.txt) — выбор в бой
 только словом владельца.
 """
-import glob, json, time, zipfile, io, zlib
+import glob, json, time, zipfile, io, zlib, os, sys, traceback
 import numpy as np, pandas as pd, lightgbm as lgb
+
+# ЧЁРНЫЙ ЯЩИК (отладка 01.12): если скрипт упадёт, traceback уйдёт в
+# report.json и ядро завершится «успешно» — иначе логи упавшего прогона
+# через API не достать.
+def _blackbox(*exc):
+    try:
+        json.dump({"crash": "".join(traceback.format_exception(*exc))},
+                  open("/kaggle/working/report.json", "w"))
+    except Exception:
+        pass
+    os._exit(0)
+sys.excepthook = _blackbox
 
 t0 = time.time()
 H = 10
