@@ -112,6 +112,14 @@ def make_feats(df, btc_close, symbol):
         bret = b.pct_change()
         out["btc_corr"] = rets.rolling(50, min_periods=20).corr(bret) \
             .astype("float32")
+        out["rel_ret_20"] = (rets.rolling(20).sum()
+                             - bret.rolling(20).sum()).astype("float32")
+        out["rel_ret_60"] = (rets.rolling(60).sum()
+                             - bret.rolling(60).sum()).astype("float32")
+        cov = rets.rolling(480).cov(bret); var = bret.rolling(480).var()
+        out["beta_20"] = (cov / var.replace(0, np.nan)).astype("float32")
+        out["corr_20"] = rets.rolling(480, min_periods=100).corr(bret) \
+            .astype("float32")
     out["h4_momentum"] = close.pct_change(48).astype("float32")
     ts = pd.to_datetime(df["open_time"], unit="ms")
     out["hour"] = ts.dt.hour.astype("float32")
