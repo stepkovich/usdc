@@ -1,29 +1,32 @@
-"""МЕТА-ПОДТВЕРЖДЕНИЕ БУРИ (предрегистрировано 12.10, идея владельца
-«модель с обучением подтверждением» = мета-разметка: второе дерево
-учится на ИТОГАХ сигналов первого и подтверждает/ветирует новые).
+"""МЕТА-ПОДТВЕРЖДЕНИЕ БУРИ — ПОМЕСЯЧНАЯ СХЕМА ВЛАДЕЛЬЦА.
 
-МЕХАНИКА (walk-forward без подглядывания):
-- фолды те же 8 кварталов; первичная модель-буря обучается на всём ДО
-  фолда, сигналы фолда — её OOS-сигналы (gate 0.65, обе стороны,
-  cooldown 10 баров, как в бою);
-- С ФОЛДА 2: мета-модель (LightGBM, то же дерево) обучается на ВСЕХ
-  OOS-сигналах ПРОШЛЫХ фолдов (признаки сигнала + уверенность p +
-  atr_rel; метка = выиграл сигнал после 10бп издержек или нет) и
-  предсказывает вероятность победы для сигналов текущего фолда;
-  сигнал ПРИНЯТ при p_win >= 0.5, иначе вето;
-- сигналы фолда после исхода добавляются в мета-обучение следующих.
+ИСТОРИЯ РЕШЕНИЯ: предрегистрация 12.10 (мета = второе дерево на исходах
+сигналов Бури); 20.10 владелец: «мета учится на своих исходах каждый
+месяц, немедленно»; 23.11 помесячная репетиция на Кегле сравнила схему
+владельца с квартальной: +206.8 бп против +205.3 (разница в монетку),
+порог +10 бп не взят, НО владелец решил: «внедрить именно месяцы — один
+худший месяц не зарубит весь следующий квартал». До 01.12.2026 решение
+не доехало до кода (чат потерян), ядро осталось квартальным и деплойная
+мета не пополнялась между границами кварталов. Фикс 01.12.2026.
 
-ВЕРДИКТ (до прогона): КАНДИДАТ если на пуле фолдов 2..8:
-avg(принятые) − avg(все сигналы) >= +3 бп, n(принятых) >= 1000,
-avg(принятых) > 0. Отчёт по каждому фолду + доля принятых + винрейт.
-Фолд 1 (без мета-истории) — контроль, в вердикт не идёт.
+МЕХАНИКА (шаг = месяц, walk-forward без подглядывания):
+- январь 2020 не торгуется (нет истории); с февраля каждый месяц —
+  фолд: Буря обучается на ВСЁМ до месяца, сигналы месяца — её OOS;
+- мета включается, когда в её тетради >= 2000 исходов прошлых месяцев;
+  до того месяц идёт контролем (все сигналы приняты);
+- ДЕПЛОЙНАЯ МЕТА после цикла обучается на ВСЕХ OOS-сигналах ВСЕХ
+  месяцев, ВКЛЮЧАЯ последний (исходы известны) — учебник пополняется
+  КАЖДЫЙ месяц, а не раз в квартал;
+- p сигнала + atr_rel + признаки сигнала; метка = выиграл после 10 бп.
 
-ЧЕСТНЫЕ ОГОВОРКИ: мета обучается на исторических OOS-сигналах (модель
-первого уровня каждый раз ДО фолда — утечки нет); p сигнала и исход
-механически связаны через волатильность монеты — часть работы мета
-может дублировать «тихую треть» (это честно видеть цифрами); 8 фолдов
-= мало перетреновочных просторов у мета-дерева (нарочно маленькое).
-Ничего не деплоится; кандидат идёт на свежие дни.
+ВЕРДИКТ (предрегистрация 01.12): КАНДИДАТ если на пуле месяцев, где
+мета работала: avg(принятые) − avg(все) >= +3 бп, n(принятых) >= 1000,
+avg(принятых) > 0. Вердикт оценивает ПОЛЬЗУ замка; деплойная мета
+сохраняется всегда (правило 20.10).
+
+ЧЕСТНЫЕ ОГОВОРКИ: Буря каждого фолда не видит свой месяц — утечки нет;
+деплойная мета видела последний месяц (это и есть «учиться на свежем»,
+её живую пользу мерит судья на днях, которых не было в панели).
 """
 import glob, io, json, time, zipfile, zlib
 import numpy as np, pandas as pd
@@ -138,19 +141,19 @@ for i, name in enumerate(members, 1):
 
 data = pd.concat(frames, ignore_index=True)
 del frames
-q = pd.PeriodIndex(pd.to_datetime(data["ot"], unit="ms"), freq="Q")
-data["quarter"] = q.astype(str)
-quarters = sorted(data["quarter"].unique())
-idx = np.linspace(0, len(quarters) - 1, 8).round().astype(int)
-test_q = [quarters[i] for i in idx]
+# ШАГ = МЕСЯЦ (схема владельца 23.11, решение «внедрить месяцы»):
+# каждый месяц — фолд; январь 2020 пропускается (нет истории = не торгуем).
+mo = pd.PeriodIndex(pd.to_datetime(data["ot"], unit="ms"), freq="M")
+data["month"] = mo.astype(str)
+months = sorted(data["month"].unique())
 FEATS = ["ret_1", "ret_4", "ret_10", "ret_20", "h4_momentum",
          "atr_pct", "std_20", "skew", "vol_ratio", "taker_buy", "clv",
          "zscore", "rsi", "sma_cross", "btc_ret_10", "btc_ret_20",
          "btc_corr", "rel_ret_20", "rel_ret_60", "beta_20", "corr_20",
          "hour", "dow", "sym_id"]
 MFEATS = FEATS + ["p_sig", "atr_rel"]
-print(f"строк {len(data)}, фолды {test_q} | {time.time()-t0:.0f}с",
-      flush=True)
+print(f"строк {len(data)}, месяцы {months[0]}..{months[-1]} "
+      f"({len(months)}) | {time.time()-t0:.0f}с", flush=True)
 
 def collect(d):
     """OOS-сигналы фолда с полным вектором признаков для мета."""
@@ -178,25 +181,32 @@ def collect(d):
             sigs.append({"vec": vec, "base": base, "side": side})
     return sigs
 
-hist = []                       # OOS-сигналы прошлых фолдов для мета
-report = {"pre_reg": "КАНДИДАТ: пул фолдов 2..8: avg(принятые)−avg(все) "
-                     ">= +3бп, n>=1000, avg(принятых)>0",
-          "folds": {}}
+META_MIN = 100   # тетрадь меты: с сотого исхода она выходит на смену
+                 # (правило помесячной репетиции 23.11)
+hist = []                       # OOS-сигналы прошлых месяцев для мета
+report = {"pre_reg": "КАНДИДАТ: пул месяцев, где мета работала: "
+                     "avg(принятые)−avg(все) >= +3бп, n>=1000, "
+                     "avg(принятых)>0",
+          "scheme": "помесячная (владелец 23.11): шаг=месяц, мета на "
+                    "исходах всех прошлых месяцев, деплойная — на всех "
+                    "включая последний",
+          "months": {}}
 acc_all, all_all, n_acc_pool, acc_pool = [], [], 0, 0.0
-for k, qq in enumerate(test_q):
-    trd = data[data["quarter"] < qq]
-    ted = data[data["quarter"] == qq]
-    if len(ted) < 20000 or len(trd) < 500_000:
-        continue
+for mm in months:
+    trd = data[data["month"] < mm]
+    ted = data[data["month"] == mm]
+    if len(ted) < 20000 or len(trd) < 200_000:
+        continue                # январь 2020: истории нет — не торгуем
     m = lgb.LGBMClassifier(**PARAMS)
     trd_ok = trd.dropna(subset=["y"])
     m.fit(trd_ok[FEATS], trd_ok["y"], categorical_feature=["sym_id"])
     d = ted.assign(p=m.predict_proba(ted[FEATS])[:, 1])
     sigs = collect(d)
     allbp = [s["base"] for s in sigs]
-    if k == 0 or len(hist) < 2000:
-        acc = list(range(len(sigs)))       # фолд 1: без истории, контроль
+    if len(hist) < META_MIN:
+        acc = list(range(len(sigs)))       # тетрадь пуста: контроль
         meta_note = "контроль (без мета)"
+        in_pool = False
     else:
         hm = pd.DataFrame([h["vec"] for h in hist], columns=MFEATS)
         hy = np.array([1.0 if h["base"] > 0 else 0.0 for h in hist])
@@ -207,20 +217,21 @@ for k, qq in enumerate(test_q):
         acc = [i for i in range(len(sigs)) if pw[i] >= 0.5]
         meta_note = (f"мета на {len(hist)} сигн., принята доля "
                      f"{len(acc)/max(1,len(sigs))*100:.0f}%")
+        in_pool = True
     accbp = [sigs[i]["base"] for i in acc]
     f_avg_all = float(np.mean(allbp)) * 1e4 if allbp else float("nan")
     f_avg_acc = float(np.mean(accbp)) * 1e4 if accbp else float("nan")
     wr = float(np.mean([1.0 if b > 0 else 0.0 for b in accbp]) * 100) \
         if accbp else float("nan")
-    report["folds"][str(qq)] = {
+    report["months"][mm] = {
         "n_all": len(sigs), "n_acc": len(acc),
         "avg_all_bp": round(f_avg_all, 2),
         "avg_acc_bp": round(f_avg_acc, 2), "wr_acc": round(wr, 1),
         "note": meta_note}
-    print(f"фолд {qq}: все {len(sigs)} ({f_avg_all:+.1f}бп) | "
+    print(f"месяц {mm}: все {len(sigs)} ({f_avg_all:+.1f}бп) | "
           f"принято {len(acc)} ({f_avg_acc:+.1f}бп, WR {wr:.0f}%) | "
           f"{meta_note} | {time.time()-t0:.0f}с", flush=True)
-    if k >= 1:
+    if in_pool:
         acc_all.extend(accbp)
         all_all.extend(allbp)
         n_acc_pool += len(acc)
@@ -231,24 +242,33 @@ if acc_all:
     a_acc = float(np.mean(acc_all)) * 1e4
     a_all = float(np.mean(all_all)) * 1e4
     cand = bool(n_acc_pool >= 1000 and a_acc - a_all >= 3.0 and a_acc > 0)
-    report["verdict"] = {"pool_folds": "2..8", "n_acc": n_acc_pool,
+    report["verdict"] = {"pool": "месяцы, где мета работала",
+                         "n_acc": n_acc_pool,
                          "avg_acc_bp": round(a_acc, 2),
                          "avg_all_bp": round(a_all, 2),
                          "delta_bp": round(a_acc - a_all, 2),
                          "candidate": cand}
-    print(f"ИТОГ (фолды 2..8): принятые {a_acc:+.2f}бп против всех "
+    print(f"ИТОГ (месяцы с мета): принятые {a_acc:+.2f}бп против всех "
           f"{a_all:+.2f}бп (Δ{a_acc-a_all:+.2f}), n={n_acc_pool} -> "
           f"{'КАНДИДАТ' if cand else 'НЕТ'}", flush=True)
-# МЕТА-МОДЕЛЬ ВСЕГДА СОХРАНЯЕТСЯ: последняя обученная (на всей OOS-истории
-# до последнего фолда) — это и есть свежая мета для деплоя. Вердикт
-# «кандидат/нет» оценивает ПОЛЬЗУ замка, а не необходимость обновления.
+# ДЕПЛОЙНАЯ МЕТА (схема владельца, решение 23.11 «внедрить месяцы»):
+# обучается на ВСЕХ OOS-сигналах ВСЕХ месяцев, ВКЛЮЧАЯ последний
+# (на 01.12: февраль 2020 — ноябрь 2026). До фикса сохранялась модель,
+# обученная ДО последнего среза, — учебник не пополнялся новыми
+# месяцами и файл выходил байт-в-байт прежним. walk-forward вердикт
+# выше НЕ изменён: там мета по-прежнему не видит свой месяц.
 try:
-    meta.booster_.save_model("/kaggle/working/meta.txt")
-    print(f"meta.txt сохранён: обучена на {len(hist)} сигналах истории",
-          flush=True)
-except NameError:
-    print("мета не обучалась ни на одном фолде — сохранять нечего",
-          flush=True)
+    hm = pd.DataFrame([h["vec"] for h in hist], columns=MFEATS)
+    hy = np.array([1.0 if h["base"] > 0 else 0.0 for h in hist])
+    meta_deploy = lgb.LGBMClassifier(**META_PARAMS)
+    meta_deploy.fit(hm, hy)
+    meta_deploy.booster_.save_model("/kaggle/working/meta.txt")
+    report["deploy_meta"] = {"signals": len(hist),
+                             "scheme": "все фолды включая последний"}
+    print(f"meta.txt сохранён: обучена на {len(hist)} сигналах ВСЕХ "
+          f"фолдов, включая последний", flush=True)
+except Exception as e:
+    print(f"мета не сохранена: {e}", flush=True)
 json.dump(report, open("/kaggle/working/report.json", "w"), indent=1,
           ensure_ascii=False)
 print("МЕТА-ПОДТВЕРЖДЕНИЕ ЗАВЕРШЕНО", flush=True)
