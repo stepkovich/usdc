@@ -18,10 +18,19 @@
 только словом владельца; при INCONCLUSIVE на финальной точке — статус-кво.
 Ничего не деплоится на этом прогоне.
 """
-import glob, json, time, zipfile, io, zlib, os, datetime
+import glob, json, time, zipfile, io, zlib, os, sys, datetime
 import numpy as np, pandas as pd, lightgbm as lgb
 
 t0 = time.time()
+def _blackbox(*exc):  # падение -> текст в report.json, иначе логи не достать
+    try:
+        import traceback
+        json.dump({"error": "".join(traceback.format_exception(*exc))},
+                  open("/kaggle/working/report.json", "w"), indent=1)
+    except Exception:
+        pass
+    os._exit(0)
+sys.excepthook = _blackbox
 H = 10
 GATE = 0.65
 COOLDOWN_MS = 10 * 1800_000
@@ -153,6 +162,12 @@ train = data[data["ot"] < CUTOFF]
 ev = data[(data["ot"] >= CUTOFF) & (data["ot"] < END)]
 print(f"строк всего {len(data)}, обучение {len(train)}, "
       f"окно тени {len(ev)} | {time.time()-t0:.0f}с", flush=True)
+if len(ev) < 10000:  # панель не догружена свежими днями — не фантазируем
+    json.dump({"error": f"окно тени пустое ({len(ev)} строк): панель не "
+                       "обновлена под SHADOW_END; обновить датасет extra_days "
+                       "и пересобрать панель"},
+              open("/kaggle/working/report.json", "w"), indent=1)
+    raise SystemExit(0)
 
 def collect(d, pools):
     rows = []
