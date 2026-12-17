@@ -467,18 +467,36 @@ class Ml5hEngine:
                            int(avail // margin_one))
             if slot_cap < slots:
                 slot_cap = slots     # уже открытое не считаем лишним
+        # ПОТОЛОК СТОРОНЫ (решение владельца 17.12, из декабрьского
+        # разбора «портфель ушёл весь в лонги на падении»): если заданы
+        # max_long_slots / max_short_slots (>0), входить на сторону,
+        # достигшую своего потолка, запрещено — независимо от общего
+        # стола. Это дисциплина портфеля, не новая модель.
+        long_open = sum(1 for d in list(self.pos.values()) + list(self.pending.values())
+                         if d.get("side") == "LONG")
+        short_open = slots - long_open
         for conf, p, sym, _atr in scored:
+            is_long = p > self.c.gate
+            side_cap = (self.c.max_long_slots if is_long
+                        else self.c.max_short_slots)
+            side_now = long_open if is_long else short_open
             if slots >= slot_cap:
                 log.info("очередь: %s p=%.3f — слотов нет (%d/%d, своб. маржа %s) — "
                          "ждёт следующего бара", sym, p, slots, slot_cap, avail)
                 continue
+            if side_cap > 0 and side_now >= side_cap:
+                log.info("очередь: %s p=%.3f — потолок стороны "
+                         "%s %d/%d — вход пропущен",
+                         sym, p, "лонг" if is_long else "шорт",
+                         side_now, side_cap)
+                continue
             try:
-                if p > self.c.gate:
+                if is_long:
                     await self.open_long(sym, p)
-                    slots += 1
+                    slots += 1; long_open += 1
                 else:
                     await self.open_short(sym, p)
-                    slots += 1
+                    slots += 1; short_open += 1
             except BinanceError as e:
                 log.warning("%s: биржа отказала (%s) — сигнал пропущен",
                             sym, str(e)[:80])

@@ -68,6 +68,8 @@ class ML5HConfig(BaseModel):
     margin_pool_pct: Decimal = Decimal("0.5") # пул = половина баланса
     min_notional_buffer: Decimal = Decimal("1.1")  # пол = биржевой MIN_NOTIONAL × 1.1 (монеты с дорогим мин-лотом пропускаются — решение владельца 02.11)
     max_slots: int = 10             # v3: 10 × маржа 5% баланса = ровно 50% пула
+    max_long_slots: int = 0        # потолок лонгов: 0 = без ограничения (как было)
+    max_short_slots: int = 0       # потолок шортов: 0 = без ограничения (как было)
     entry_ttl_s: int = 60
     exit_ttl_s: int = 90
     leverage: int = 3
@@ -170,6 +172,10 @@ class Config(BaseModel):
             cfg.ml5h.taker_fallback = os.environ["ML5H_TAKER_FALLBACK"] == "1"
         if os.environ.get("ML5H_MAX_SLOTS"):
             cfg.ml5h.max_slots = int(os.environ["ML5H_MAX_SLOTS"])
+        if os.environ.get("ML5H_MAX_LONG_SLOTS"):
+            cfg.ml5h.max_long_slots = int(os.environ["ML5H_MAX_LONG_SLOTS"])
+        if os.environ.get("ML5H_MAX_SHORT_SLOTS"):
+            cfg.ml5h.max_short_slots = int(os.environ["ML5H_MAX_SHORT_SLOTS"])
         # остальные боевые параметры Бури — всё через env (26.11:
         # «ничего не хардкоди, по максимуму всё в env», владелец)
         if os.environ.get("ML5H_GATE"):
