@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import sqlite3
 import time
 from datetime import datetime, timezone
@@ -90,14 +91,22 @@ class Ml5hEngine:
         meta = json.loads(self.c.meta_path.read_text())
         self.feats = meta["features"]
         self.symbols = self.c.symbols or meta["symbols"]
-        # порог принадлежит МОДЕЛИ (у модели-бури 0.65, у старой 0.55):
-        # едет в артефакте вместе с ней, чтобы они не разъехались
-        if meta.get("gate"):
+        # ИСТОЧНИК ПОРОГА (решение владельца 18.12: «чтобы всегда
+        # читалось из env»):
+        #  1) ML5H_GATE в env — перекрывает ВСЁ, ставится как есть;
+        #  2) иначе — порог из паспорта модели (метка-артефакт едет
+        #     вместе с ней, чтобы не разъехался), как и было;
+        #  3) если и паспорта нет — запасной из конфига.
+        src = "паспорт"
+        if os.environ.get("ML5H_GATE"):
+            self.c.gate = float(os.environ["ML5H_GATE"])
+            src = "env (перекрывает паспорт)"
+        elif meta.get("gate"):
             self.c.gate = float(meta["gate"])
         self.model = lgb.Booster(model_file=str(self.c.model_path))
-        log.info("модель %s: %d фич, %d символов, gate %.2f",
-                 self.c.model_path.name, len(self.feats), len(self.symbols),
-                 self.c.gate)
+        log.info("модель %s: %d фич, %d символов, gate %.2f [%s]",
+                 self.c.model_path.name, len(self.feats),
+                 len(self.symbols), self.c.gate, src)
         self.meta = None
         self.meta_veto = 0
         self.meta_pass = 0
@@ -178,7 +187,11 @@ class Ml5hEngine:
                 # измениться (иначе предсказание падает по числу колонок)
                 meta = json.loads(self.c.meta_path.read_text())
                 self.feats = meta["features"]
-                if meta.get("gate"):
+                # тот же приоритет, что в setup(): env перебивает
+                # паспорт (решение владельца 18.12)
+                if os.environ.get("ML5H_GATE"):
+                    self.c.gate = float(os.environ["ML5H_GATE"])
+                elif meta.get("gate"):
                     self.c.gate = float(meta["gate"])
                 self.symbols = self.c.symbols or meta["symbols"]
                 # фикс 30.11: делистнутые/исключённые (лот, TradFi)
