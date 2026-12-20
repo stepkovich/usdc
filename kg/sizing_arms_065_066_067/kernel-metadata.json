@@ -1,0 +1,15 @@
+{
+ "id": "sewerted/usdc-sizing-arms-3",
+ "title": "usdc-sizing-arms-3",
+ "code_file": "script.py",
+ "language": "python",
+ "kernel_type": "script",
+ "is_private": "true",
+ "enable_gpu": "false",
+ "enable_internet": "false",
+ "dataset_sources": [],
+ "competition_sources": [],
+ "kernel_sources": [
+  "sewerted/usdc-panel-downloader"
+ ]
+}
