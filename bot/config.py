@@ -70,6 +70,13 @@ class ML5HConfig(BaseModel):
     max_slots: int = 10             # v3: 10 × маржа 5% баланса = ровно 50% пула
     max_long_slots: int = 0        # потолок лонгов: 0 = без ограничения (как было)
     max_short_slots: int = 0       # потолок шортов: 0 = без ограничения (как было)
+    # САЙЗИНГ ПО УВЕРЕННОСТИ (решение владельца 20.12, прогон usdc-sizing-arms-3:
+    # 0.65+масштаб = x2827 против x766 у обычного). 0 = выключен (как было);
+    # 1 = +1% номинала за каждый шаг 0.01 уверенности (|p-0.5|) ВВЕРХ от
+    # порога: p=0.65 -> как раньше, 0.66 -> +2%, 0.67 -> +3%, ... 0.99 -> +35%.
+    # Шорт зеркально (уверенность на падение = 1 - p).
+    sizing_scale: float = 0.0      # 0 = выключен, 1 = включен
+    sizing_max: float = 0.35       # потолок надбавки (не больше +35%)
     entry_ttl_s: int = 60
     exit_ttl_s: int = 90
     leverage: int = 3
@@ -176,6 +183,10 @@ class Config(BaseModel):
             cfg.ml5h.max_long_slots = int(os.environ["ML5H_MAX_LONG_SLOTS"])
         if os.environ.get("ML5H_MAX_SHORT_SLOTS"):
             cfg.ml5h.max_short_slots = int(os.environ["ML5H_MAX_SHORT_SLOTS"])
+        if os.environ.get("ML5H_SIZING"):
+            cfg.ml5h.sizing_scale = float(os.environ["ML5H_SIZING"])
+        if os.environ.get("ML5H_SIZING_MAX"):
+            cfg.ml5h.sizing_max = float(os.environ["ML5H_SIZING_MAX"])
         # остальные боевые параметры Бури — всё через env (26.11:
         # «ничего не хардкоди, по максимуму всё в env», владелец)
         if os.environ.get("ML5H_GATE"):

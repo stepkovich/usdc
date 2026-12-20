@@ -472,8 +472,11 @@ class Ml5hEngine:
         # При полном столе / просадке — сам сжимается, при пополнении —
         # сам раздвигается до max_slots. Отказов биржи по марже нет.
         avail = await asyncio.to_thread(self.ex.available_balance, "USDT")
-        margin_one = self.notional(scored[0][2]) \
-            / Decimal(self.c.leverage) if scored else Decimal(0)
+        # маржа одной позиции берётся по ЛУЧШЕМУ кандидату с его
+        # сайзингом (20.12): при масштабе по уверенности крупный сигнал
+        # занимает больше маржи, чем базовые 5%.
+        margin_one = (self.notional(scored[0][2], scored[0][1])
+                      / Decimal(self.c.leverage) if scored else Decimal(0))
         slot_cap = self.c.max_slots
         if margin_one > 0 and avail < margin_one:
             slot_cap = min(self.c.max_slots,
@@ -516,25 +519,43 @@ class Ml5hEngine:
                 continue
 
     # ---------- сделки ----------
-    def notional(self, sym: str) -> Decimal:
+    def _sizing_mult(self, p: float) -> Decimal:
+        """МАСШТАБ ПО УВЕРЕННОСТИ (решение владельца 20.12, прогон
+        usdc-sizing-arms-3: 0.65+масштаб x2827 vs обычный x766).
+        +1% номинала за каждый шаг 0.01 уверенности (|p-0.5|) ВВЕРХ от
+        порога: p=0.65 -> x1.0, 0.66 -> x1.02, 0.67 -> x1.03 ... 0.99 ->
+        x1.35 (потолок sizing_max). Шорт зеркально (p=0.34 -> x1.02).
+        Выключено (sizing_scale=0) — множитель всегда 1.0, как раньше."""
+        if self.c.sizing_scale <= 0 or p is None:
+            return Decimal(1)
+        conf = abs(p - 0.5)
+        steps = int(round((conf - (self.c.gate - 0.5)) / 0.01))
+        if steps <= 0:
+            return Decimal(1)
+        return Decimal(1) + min(Decimal("0.01") * (steps + 1),
+                                Decimal(str(self.c.sizing_max)))
+
+    def notional(self, sym: str, p: float = None) -> Decimal:
         """Сайзинг владельца (v3, 02.11): номинал = 10% от ПЛЕЧЕВОЙ
         ЁМКОСТИ половины баланса: баланс × 50% × плечо 3 × 10% (= 15%
         баланса), но никогда не ниже мин-ордера ЭТОЙ монеты × 1.1.
-        Полный стол 10 позиций = ровно 50% баланса маржей."""
+        Полный стол 10 позиций = ровно 50% баланса маржей.
+        С 20.12: x множитель по уверенности (_sizing_mult) — чем
+        увереннее сигнал, тем крупнее сделка."""
         base = self.balance * self.c.margin_pool_pct \
             * Decimal(self.c.leverage) * self.c.notional_pct
         fl = self.ex.filters.get(sym)
         if fl is not None:
             base = max(base, fl.min_notional * self.c.min_notional_buffer)
-        return base
+        return base * self._sizing_mult(p)
 
-    def qty_for(self, sym: str, px: Decimal) -> Decimal:
+    def qty_for(self, sym: str, px: Decimal, p: float = None) -> Decimal:
         """qty_for_notional принимает НОТИОНАЛ в USDT и сам делит на цену
         (баг 28.09: двойное деление давало заявки в 4+ раза больше расчёта)."""
         fl = self.ex.filters.get(sym)
         if not fl or px <= 0:
             return Decimal(0)
-        return fl.qty_for_notional(self.notional(sym), px) or Decimal(0)
+        return fl.qty_for_notional(self.notional(sym, p), px) or Decimal(0)
 
     async def place_stop(self, sym: str, pos: dict) -> None:
         """БИРЖЕВОЙ СТОП (владелец 02.11): защита позиции живёт на бирже,
@@ -606,7 +627,7 @@ class Ml5hEngine:
         if bb <= 0:
             return
         df = self.bars[sym]
-        qty = self.qty_for(sym, Decimal(str(bb)))
+        qty = self.qty_for(sym, Decimal(str(bb)), p)
         if qty <= 0:
             log.warning("%s: лот не сошёлся — символ исключён", sym)
             if sym in self.symbols:
@@ -644,7 +665,7 @@ class Ml5hEngine:
         _bb, ba = top
         if ba <= 0:
             return
-        qty = self.qty_for(sym, Decimal(str(ba)))
+        qty = self.qty_for(sym, Decimal(str(ba)), p)
         if qty <= 0:
             log.warning("%s: лот не сошёлся — символ исключён", sym)
             if sym in self.symbols:
