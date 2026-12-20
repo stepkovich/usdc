@@ -81,26 +81,8 @@ def log(m):
 
 
 # ---------- рецепт боя (ml5h/config.py + env) и тренера (ml5h_wide) ----
-GATE = 0.65              # застраивается в run_arm (каждая рука)
-SIZ_BASE = 0.15        # база лестницы масштаба, застраивается в run_arm
-SIZ_SCALE = 1.0        # +1% номинала за шаг 0.01 уверенности (у всех рук)
-
+GATE = 0.65               # из паспорта рецепта тренера (GATE = 0.65)
 GATE_TRUE = 0.60          # ML5H_GATE_TRUE не задан -> дефолт кода
-
-
-def _sizing_mult(p_v, base):
-    if SIZ_SCALE == 0.0:
-        return 1.0
-    step = max(0, round((abs(p_v - 0.5) - base) / 0.01))
-    return 1.0 if step == 0 else 1.0 + 0.01 * (step + 1)
-
-def day_of(ms):
-    return int(ms) // 86_400_000
-
-
-def day_str(dn):
-    return pd.Timestamp(dn * 86_400_000, unit="ms", tz="UTC").strftime(
-        "%Y-%m-%d")
 STOP_PCT = 0.15
 H = 10
 BAR_MS = 30 * 60_000
@@ -329,14 +311,23 @@ log(f"санити стыковки: {_chk_n}/{_chk_n}")
 
 # ---------- месячный цикл: обучение -> торговля -> тетрадь -------------
 
+# === ТРИ РУКИ НА ОДНОЙ ПАНЕЛИ (20.12, решение владельца) ===
+# Каждая рука: порог + масштаб номинала (+1% за шаг 0.01 уверенности
+# вверху от СВОЕГО порога, потолок +35%). Панель общая — сравнение чистое.
+SIZ_BASE = 0.15
+ARM_NAME = "065"
+
+
+def _sizing_mult(p_v, base):
+    step = max(0, round((abs(p_v - 0.5) - base) / 0.01))
+    return 1.0 if step == 0 else 1.0 + 0.01 * (step + 1)
 
 def run_arm(arm_name, gate_val, siz_base):
-    global positions, pending, trades, ledger, ledger_fixed, balance
-    global cap_latched_day, hist_meta, hist_map, meta_on_month
-    global map_on_month, funnel, prev_cand, block_until, GATE, SIZ_BASE
+    global GATE, SIZ_BASE, ARM_NAME
     GATE = gate_val
     SIZ_BASE = siz_base
-    print(f"=== РУКА {arm_name}: порог {gate_val} + масштаб от {siz_base} ===", flush=True)
+    ARM_NAME = arm_name
+    print(f"=== РУКА {arm_name}: порог {gate_val}, масштаб от {siz_base} (+1% за шаг 0.01) ===", flush=True)
     positions, pending, trades = {}, {}, []
     ledger = {}            # UTC-день -> деньги компаунда (для капа)
     ledger_fixed = {}      # UTC-день -> деньги фиксированной сотни
@@ -385,7 +376,7 @@ def run_arm(arm_name, gate_val, siz_base):
         tr["year"] = dt.year
         tr["month_key"] = dt.strftime("%Y-%m")
         tr["fevents"] = fevents
-        global balance
+        nonlocal balance
         balance += notional * (gross_bp - FEE_BP) / 1e4
         d_exit = day_of(tr["exit_T"])
         ledger[d_exit] = ledger.get(d_exit, 0.0) \
@@ -404,7 +395,7 @@ def run_arm(arm_name, gate_val, siz_base):
 
     def scan_bars(bi_lo, bi_hi, iso, meta_m):
         """Скан диапазона баров — тело v7 с живым балансом и месячной цепочкой."""
-        global cap_latched_day, balance
+        nonlocal cap_latched_day, balance
         for bi in range(bi_lo, bi_hi):
             T = int(uniq_ots[bi])
             lo_i = int(first_idx[bi])
@@ -602,7 +593,8 @@ def run_arm(arm_name, gate_val, siz_base):
                     sym=sym, code=cn["code"], side=side,
                     c0=float(cn["cl"][ri_k]), T=T, ri=ri_k, p=float(p_v),
                     gi=lo_i + k_i,
-                    notional=max(balance * NOTIONAL_RATE * _sizing_mult(p_v, SIZ_BASE), 5.5))
+                    notional=max(balance * NOTIONAL_RATE
+                           * _sizing_mult(p_v, SIZ_BASE), 5.5))
                 slots += 1
                 funnel["orders"] += 1
 
@@ -629,7 +621,7 @@ def run_arm(arm_name, gate_val, siz_base):
         m.fit(GF[mtr], GY[mtr], categorical_feature=[SYM_IDX])
         GP[ted] = m.predict_proba(GF[ted])[:, 1]
         gate_pass = int(((GP[ted] > GATE) | (GP[ted] < 1 - GATE)).sum())
-        log(f"[{arm_name}|{M}] модель обучена на {len(mtr):,} строках; сигналов сырых "
+        log(f"[{M}] модель обучена на {len(mtr):,} строках; сигналов сырых "
             f"{gate_pass:,} (извещатель)")
         iso = None
         if len(hist_map) >= MAP_ON:
@@ -676,7 +668,7 @@ def run_arm(arm_name, gate_val, siz_base):
             avg_bp=round(avg_m, 1), balance=round(balance, 2),
             meta=meta_m is not None, map=iso is not None))
         del m
-        log(f"[{arm_name}|{M}] сделок {len(m_trades)} | win {wins}/{len(m_trades)} | "
+        log(f"[{M}] сделок {len(m_trades)} | win {wins}/{len(m_trades)} | "
             f"avg {avg_m:+.1f}бп | баланс {balance:.2f}")
 
     # ---------- хвосты (делист) --------------------------------------------
@@ -698,43 +690,35 @@ def run_arm(arm_name, gate_val, siz_base):
         n_tails += 1
     log(f"хвостов закрыто: {n_tails}")
 
-    return dict(trades=trades, ledger=ledger, ledger_fixed=ledger_fixed,
-                month_rows_log=month_rows_log, balance=balance,
-                meta_on_month=meta_on_month, map_on_month=map_on_month,
-                funnel=funnel)
-
-# ---------- отчёт ------------------------------------------------------
-n = len(trades)
-wins = sum(1 for t in trades if t["win"])
-stopped = sum(1 for t in trades if t["kind"] == "stop")
-net_sum = float(sum(t["net_bp"] for t in trades))
-fund_sum = float(sum(t["fund_bp"] for t in trades))
-kinds = {}
-for t in trades:
-    kinds[t["kind"]] = kinds.get(t["kind"], 0) + 1
+    # ---------- отчёт ------------------------------------------------------
+    n = len(trades)
+    wins = sum(1 for t in trades if t["win"])
+    stopped = sum(1 for t in trades if t["kind"] == "stop")
+    net_sum = float(sum(t["net_bp"] for t in trades))
+    fund_sum = float(sum(t["fund_bp"] for t in trades))
+    kinds = {}
+    for t in trades:
+        kinds[t["kind"]] = kinds.get(t["kind"], 0) + 1
 
 
-def agg(rows):
-    if not rows:
-        return dict(n=0, win=0.0, avg=0.0, sum_bp=0.0, stops=0)
-    w = sum(1 for t in rows if t["win"])
-    return dict(n=len(rows), win=round(w / len(rows) * 100, 1),
-                avg=round(float(np.mean([t["net_bp"] for t in rows])), 1),
-                sum_bp=round(float(sum(t["net_bp"] for t in rows)), 0),
-                stops=sum(1 for t in rows if t["kind"] == "stop"))
+    def agg(rows):
+        if not rows:
+            return dict(n=0, win=0.0, avg=0.0, sum_bp=0.0, stops=0)
+        w = sum(1 for t in rows if t["win"])
+        return dict(n=len(rows), win=round(w / len(rows) * 100, 1),
+                    avg=round(float(np.mean([t["net_bp"] for t in rows])), 1),
+                    sum_bp=round(float(sum(t["net_bp"] for t in rows)), 0),
+                    stops=sum(1 for t in rows if t["kind"] == "stop"))
 
 
-by_year = {}
-for t in trades:
-    by_year.setdefault(pd.Timestamp(t["entry_T"], unit="ms",
-                                    tz="UTC").year, []).append(t)
+    by_year = {}
+    for t in trades:
+        by_year.setdefault(pd.Timestamp(t["entry_T"], unit="ms",
+                                        tz="UTC").year, []).append(t)
 
-# компаунд-кривая по дням
-bal_days = sorted(ledger.keys())
-bal_cum, b = [], START_BALANCE
-
-def make_report(arm_name, trades, ledger, ledger_fixed, month_rows_log,
-                meta_on_month, map_on_month, funnel):
+    # компаунд-кривая по дням
+    bal_days = sorted(ledger.keys())
+    bal_cum, b = [], START_BALANCE
     for d in bal_days:
         b += ledger[d]
         bal_cum.append(b)
@@ -804,14 +788,14 @@ def make_report(arm_name, trades, ledger, ledger_fixed, month_rows_log,
     _c = [abs(t["p"] - 0.5) for t in trades]
     _e = [0.15, 0.20, 0.25, 0.30, 1.01]
     _lb = ["0.15-0.20", "0.20-0.25", "0.25-0.30", "0.30+"]
-    print(f"[{arm_name}] === КОРЗИНЫ УВЕРЕННОСТИ ===")
+    print(f"[{ARM_NAME}] === КОРЗИНЫ УВЕРЕННОСТИ ===")
     report["buckets"] = {}
     for _i in range(4):
         _m = [j for j in range(len(trades))
               if _e[_i] <= _c[j] < _e[_i + 1]]
         if not _m:
             report["buckets"][_lb[_i]] = {"n": 0}
-            print(f"[{arm_name}] {_lb[_i]} | нет сделок")
+            print(f"[{ARM_NAME}] {_lb[_i]} | нет сделок")
             continue
         _nb = [trades[j]["net_bp"] for j in _m]
         _wl = [trades[j]["net_bp"] for j in _m if trades[j]["side"] == 1]
@@ -825,29 +809,68 @@ def make_report(arm_name, trades, ledger, ledger_fixed, month_rows_log,
             long_avg=round(float(sum(_wl) / len(_wl)), 1) if _wl else None,
             short_n=len(_ws),
             short_avg=round(float(sum(_ws) / len(_ws)), 1) if _ws else None)
-        print(f"[{arm_name}] {_lb[_i]} | n={len(_m)} | "
+        print(f"[{ARM_NAME}] {_lb[_i]} | n={len(_m)} | "
               f"ср {sum(_nb) / len(_nb):+.1f}бп | win "
               f"{report['buckets'][_lb[_i]]['win']}% | "
               f"лонг {len(_wl)} ({'ср %.1fбп' % (sum(_wl) / len(_wl)) if _wl else 'нет'}) | "
               f"шорт {len(_ws)} ({'ср %.1fбп' % (sum(_ws) / len(_ws)) if _ws else 'нет'})")
-    return report
+    with open(f"/kaggle/working/battle_replay_report_{ARM_NAME}.json",
+          "w") as f:
+        json.dump(report, f, indent=1, default=float)
+    with open(f"/kaggle/working/battle_replay_trades_{ARM_NAME}.jsonl",
+          "w") as f:
+        for t in trades:
+            f.write(json.dumps(dict(
+                sym=t["sym"], side="LONG" if t["side"] == 1 else "SHORT",
+                entry_ms=int(t["entry_T"]), exit_ms=int(t["exit_T"]),
+                entry_px=float(t["c0"]), exit_px=float(t["exit_px"]),
+                kind=t["kind"], p=float(t["p"]),
+                notional=round(float(t["notional"]), 4),
+                gross_bp=float(t["gross_bp"]), fee_bp=float(t["fee_bp"]),
+                fund_bp=float(t["fund_bp"]), net_bp=float(t["net_bp"]),
+                win=bool(t["win"]), year=int(t["year"]),
+                month=t["month_key"],
+            ), default=float) + "\n")
 
+    print("\n=== ВОРОНКА ===")
+    print(f"кандидатов {funnel['cand']:,} | -мета {funnel['meta_veto']:,} | "
+          f"-тихая {funnel['quiet_cut']:,} | -честный {funnel['honest_skip']:,} | "
+          f"-слоты {funnel['slot_skip']:,} | -кап {funnel['cap_block']:,} | "
+          f"заявок {funnel['orders']:,} | не взялись {funnel['unfilled']:,} | "
+          f"сделок {n:,}")
+    print(f"мета включилась: {report['meta_on']} | карта включилась: "
+          f"{report['map_on']}")
+    print("\n=== ИТОГИ ===")
+    tt = report["totals"]
+    print(f"сделок {tt['trades']} | win {tt['win']}% | avg {tt['avg_bp']}бп | "
+          f"медиана {tt['median_bp']}бп | сумма {tt['sum_bp']:.0f}бп | "
+          f"стопов {tt['stops']} ({tt['stop_pct']}%) | фандинг "
+          f"{tt['funding_bp']:.0f}бп")
+    print("\n=== ПО ГОДАМ ===")
+    for y, a in report["by_year"].items():
+        print(f"{y} | {a['n']} | {a['win']}% | {a['avg']}бп | "
+              f"{a['sum_bp']:.0f} | стопов {a['stops']}")
+    mm = report["money"]
+    print("\n=== ДЕНЬГИ (компаунд, старт 100) ===")
+    print(f"итог {mm['final']:.2f} (x{mm['growth_x']}) за {mm['days']} дней | "
+          f"красных {mm['red_days']} ({mm['red_pct']}%) | худшая серия "
+          f"{mm['worst_streak']} | maxDD {mm['maxdd_pct']}% | худший день "
+          f"{mm['worst_day']:+.2f}")
+    print(f"месяцев {mm['months']}, положительных {mm['months_pos']} "
+          f"({round(mm['months_pos'] / max(1, mm['months']) * 100, 1)}%)")
+    mf_ = report["money_fixed"]
+    print(f"фикс-сотня: {mf_['final']:+.2f} | maxDD {mf_['maxdd']:.2f} | "
+          f"красных {mf_['red_days']}")
+    log(f"[{ARM_NAME}] РЕПЕТИЦИЯ БОЯ ГОТОВА")
 
 # ---------- три руки на одной панели (20.12) ----------
 ARMS = [("065", 0.65, 0.15), ("066", 0.66, 0.16), ("067", 0.67, 0.17)]
-ALL = {}
-for _name, _g, _b in ARMS:
-    _st = run_arm(_name, _g, _b)
-    _rep = make_report(_name, _st["trades"], _st["ledger"], _st["ledger_fixed"],
-                       _st["month_rows_log"], _st["meta_on_month"],
-                       _st["map_on_month"], _st["funnel"])
-    ALL[_name] = _rep
-    _t, _m = _rep["totals"], _rep["money"]
-    print(f"[{_name}] ИТОГ: сделок {_t['trades']} | win {_t['win']}% | "
-          f"avg {_t['avg_bp']}бп | баланс {_m['final']} (x{_m['growth_x']}) | "
-          f"maxDD {_m['maxdd_pct']}% | худший день {_m['worst_day']:+.2f}", flush=True)
-
-json.dump(ALL, open("/kaggle/working/sizing_arms_report.json", "w"),
-          indent=1, default=float)
-print("ТРИ РУКИ ГОТОВЫ | " + " | ".join(
-    f"{k}: x{v['money']['growth_x']}" for k, v in ALL.items()), flush=True)
+for _n, _g, _b in ARMS:
+    run_arm(_n, _g, _b)
+    _r = json.load(open(f"/kaggle/working/battle_replay_report_{_n}.json"))
+    _m, _t = _r["money"], _r["totals"]
+    print(f"[{_n}] ИТОГ: сделок {_t['trades']} | win {_t['win']}% | "
+          f"avg {_t['avg_bp']}бп | x{_m['growth_x']} | "
+          f"maxDD {_m['maxdd_pct']}% | худший день {_m['worst_day']:+.2f}",
+          flush=True)
+print("ТРИ РУКИ ГОТОВЫ (одна панель)")
