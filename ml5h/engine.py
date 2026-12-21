@@ -311,22 +311,38 @@ class Ml5hEngine:
         day_cap = (min(self.c.day_cap_usdc, self.balance * self.cfg.daily_cap_pct)
                    if self.c.day_cap_usdc > 0
                    else self.balance * self.cfg.daily_cap_pct)
-        if self.day_pnl <= -day_cap:
-            # защёлка капа (владелец 18.11: «мягкий кап сулит большим
-            # убытком… надо делать жёстко»): сработал хоть раз за смену —
-            # торговля закрыта до 00:00 UTC, отыгрыш открытых позиций
-            # обратно кап уже не отменяет
+        # БАГ ЗАЩЁЛКИ (нашёл владелец 21.12): с нулевым балансом (старт
+        # до пополнения) day_cap = 0 и day_pnl = 0 дают 0 <= -0 — ложная
+        # защёлка на весь день (bar/кандидаты не считались, торговля
+        # молча закрыта до полуночи). С 21.12: защёлка только при
+        # РЕАЛЬНОМ минусе и ненулевом балансе; при пополнении счёта до
+        # реальных денег без позиций/заявок — защёлка снимается сама,
+        # иначе бот спал бы до 00:00 UTC на пустом дне.
+        if (self.balance > 0 and self.balance * self.cfg.daily_cap_pct > 0
+                and self.day_pnl <= -day_cap):
+            if not getattr(self, "_cap_latched", False):
+                log.info("дневной кап: защёлка — торговля закрыта до 00:00 UTC "
+                         "(день %s USDT, кап %s USDT)",
+                         float(self.day_pnl), float(day_cap))
             self._cap_latched = True
         if getattr(self, "_cap_latched", False):
-            # кап: отменяем ещё висящие входные заявки (иначе лазейка —
-            # заявка, поставленная до капа, исполняется после него)
-            for psym, pend in list(self.pending.items()):
-                await asyncio.to_thread(self.ex.cancel_order, psym,
-                                        pend["oid"])
-                self.pending.pop(psym, None)
-                log.info("%s: входная заявка отменена (дневной кап)", psym)
-            await self.manage()
-            return
+            if (self.balance > 0 and not self.pos and not self.pending
+                    and self.day_pnl > -day_cap):
+                self._cap_latched = False
+                log.info("дневной кап: защёлка снята (день %s USDT, "
+                         "кап %s USDT, позиций нет)",
+                         float(self.day_pnl), float(day_cap))
+            else:
+                # кап: отменяем ещё висящие входные заявки (иначе лазейка —
+                # заявка, поставленная до капа, исполняется после него)
+                for psym, pend in list(self.pending.items()):
+                    await asyncio.to_thread(self.ex.cancel_order, psym,
+                                            pend["oid"])
+                    self.pending.pop(psym, None)
+                    log.info("%s: входная заявка отменена (дневной кап)",
+                             psym)
+                await self.manage()
+                return
         await self.manage()
         # новый закрытый 30м бар?
         bar_ms = int(now.timestamp() * 1000) // (self.c.bar_minutes * 60_000)
