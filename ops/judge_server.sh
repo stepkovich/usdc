@@ -16,13 +16,18 @@ fi
 flock -n 9 || { echo "уже идёт"; exit 0; }
 STAMP=$(date +%s)
 set -a; source "$ROOT/.tg_env" 2>/dev/null; set +a
+# 29.12: образ берём у РАБОТАЮЩЕГО контейнера (после деплоя тег не
+# :latest, а свой — старый :latest удалён → судья падал «Unable to find
+# image usdc-unified:latest» и сводка не приходила)
+IMG=$(docker inspect -f '{{.Config.Image}}' unified-real 2>/dev/null)
+[ -n "$IMG" ] || IMG=usdc-unified:latest
 docker run --rm \
   -v "$ROOT:/repo" -w /repo \
   -v "$REAL/data/models:/repo/models:ro" \
   -v "$REAL/data:/app/data" \
   -e JUDGE_ROOT=/repo \
   -e TELEGRAM_TOKEN -e TELEGRAM_CHAT_ID \
-  --entrypoint python3 usdc-unified /repo/ops/daily_judge.py \
+  --entrypoint python3 "$IMG" /repo/ops/daily_judge.py \
   >> "$ROOT/ops/judge/cron.log" 2>&1
 RC=$?
 if [ $RC -ne 0 ]; then
