@@ -81,6 +81,11 @@ class ML5HConfig(BaseModel):
     exit_ttl_s: int = 90
     leverage: int = 3
     emergency_stop_pct: Decimal = Decimal("0.15")  # аварийный выход (MAE-исследование 28.09)
+    # ТЕЙК +1.8% (решение владельца 29.12; «репетиция жизни» v24 = бой+тейк):
+    # сразу после входа на бирже встаёт reduce-only лимитка на выход — лонг
+    # px×(1+tp_pct), шорт px×(1−tp_pct); коснулась — вышли (мейкер).
+    # Приоритет: стоп -> тейк -> обычный выход по 10 барам. 0 = выключен.
+    tp_pct: Decimal = Decimal("0.018")
     risk_usdc: Decimal = Decimal("0")              # риск НА СДЕЛКУ в деньгах (0 = процентный)
     day_cap_usdc: Decimal = Decimal("0")           # дневной кап в деньгах (0 = процентный)
     quiet_filter: bool = True                      # фильтр «тихая треть» (рентген 12.10)
@@ -213,6 +218,8 @@ class Config(BaseModel):
         if os.environ.get("ML5H_EMERGENCY_STOP_PCT"):
             cfg.ml5h.emergency_stop_pct = Decimal(
                 os.environ["ML5H_EMERGENCY_STOP_PCT"])
+        if os.environ.get("ML5H_TP_PCT"):
+            cfg.ml5h.tp_pct = Decimal(os.environ["ML5H_TP_PCT"])
         if os.environ.get("DAILY_CAP_PCT"):
             cfg.daily_cap_pct = Decimal(os.environ["DAILY_CAP_PCT"])
         # 30.11: безопасный дефолт НЕ перебивается from_env (раньше здесь

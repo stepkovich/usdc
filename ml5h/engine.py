@@ -342,6 +342,23 @@ class Ml5hEngine:
                     log.info("%s: входная заявка отменена (дневной кап)",
                              psym)
                 await self.manage()
+                # 29.12 (решение владельца): «в плохой день качаем бары,
+                # торговлю нет». Под защёлкой торговли нет, но новый
+                # закрытый 30м бар В БУФЕРЫ докачиваем — иначе к снятию
+                # защёлки в буферах дыра (пропущенные бары), и первые
+                # признаки считаются по устаревшей истории (в симе на
+                # этом потеряно 6.63$ из 8.34$ разрыва с b10c, ряд
+                # «провальных» дней после защёлок). on_bar (оценки,
+                # мета, входы) НЕ зовём — только докачка баров.
+                bar_ms = int(now.timestamp() * 1000) // (
+                    self.c.bar_minutes * 60_000)
+                if bar_ms != self._last_bar_ms:
+                    prev_close_boundary = (bar_ms * self.c.bar_minutes
+                                           * 60_000)
+                    if (now.timestamp() * 1000 - prev_close_boundary
+                            >= self.c.bar_grace_ms):
+                        self._last_bar_ms = bar_ms
+                        await self._update_bars()
                 return
         await self.manage()
         # новый закрытый 30м бар?
@@ -385,7 +402,10 @@ class Ml5hEngine:
         self.btc_close = btc["close"] if btc is not None else None
         log.info("прогрев завершён: %d символов в работе", len(self.bars))
 
-    async def on_bar(self) -> None:
+    async def _update_bars(self) -> None:
+        """Докачать в буферы последние ЗАКРЫТЫЕ 30м бары (без оценок и
+        торговли). Вынесено из on_bar 29.12 — нужно и под дневной
+        защёлкой («в плохой день качаем бары, торговлю нет»)."""
         for sym in self.symbols:
             rows = await asyncio.to_thread(
                 self.ex.fetch_klines, sym, "30m", 3)
@@ -407,6 +427,9 @@ class Ml5hEngine:
             self.bars[sym] = pd.concat([df, new])[-self.c.bar_buffer:]
         btc = self.bars.get("BTCUSDT")
         self.btc_close = btc["close"] if btc is not None else None
+
+    async def on_bar(self) -> None:
+        await self._update_bars()
         # 1) оценка ВСЕХ доступных символов бара (только закрытые бары в df)
         scored = []
         atrs = []          # atr_pct всей вселенной этого бара — для фильтра
@@ -620,6 +643,38 @@ class Ml5hEngine:
                                 "мой не поставлен, повторю позже", sym)
             else:
                 log.exception("%s: ошибка установки биржевого стопа", sym)
+
+    async def place_tp(self, sym: str, pos: dict) -> None:
+        """ТЕЙК +1.8% (решение владельца 29.12; «репетиция жизни» v24 =
+        бой + тейк). Сразу после входа на бирже встаёт reduce-only
+        лимитка на выход: лонг — px × (1 + tp_pct), шорт — px × (1 − tp_pct)
+        (цену к тику округляет _grid в place_tp_limit: SELL вверх, BUY
+        вниз). При касании биржа исполняет её сама, мейкером; в симе
+        тейк считался тейкером — тут даже чуть лучше сима. Приоритет
+        при жизни позиции: биржевой стоп -> тейк -> выход по 10 барам
+        (мейкер 2 мин -> маркет)."""
+        try:
+            px = Decimal(str(pos["px"]))
+            short = pos.get("side") == "SHORT"
+            tp_px = (px * (Decimal(1) - self.c.tp_pct) if short
+                     else px * (Decimal(1) + self.c.tp_pct))
+            oid = await asyncio.to_thread(
+                self.ex.place_tp_limit, sym,
+                "BUY" if short else "SELL", tp_px,
+                Decimal(str(pos["qty"])),
+                f"ml5t-{sym}-{int(time.time())}",
+                pos_side=("SHORT" if short else "LONG")
+                if self.ex.hedge_mode else None)
+            if oid is not None:
+                pos["tp_oid"] = oid
+                pos["tp_px"] = float(tp_px)
+                log.info("%s: тейк +%s%% @%s (id=%s)", sym,
+                         float(self.c.tp_pct * 100), tp_px, oid)
+            else:
+                log.warning("%s: тейк-лимитка не выставлена — попробую "
+                            "на следующем цикле", sym)
+        except Exception as e:
+            log.warning("%s: тейк не выставлен (%s)", sym, str(e)[:70])
 
     async def slot_cap(self) -> int:
         """Текущий потолок стола: max_slots, урезанный свободной маржей
@@ -855,6 +910,17 @@ class Ml5hEngine:
             await asyncio.to_thread(self.ex.cancel_algo_order,
                                     sym, pos["sl_oid"])
             pos.pop("sl_oid", None)
+        # 29.12: тейк-лимитка (и висящая exit-лимитка, если тейк
+        # исполнился первым) — тоже сироты: позиции уже нет, а ордер
+        # остался бы на бирже и сработал бы на следующей позиции
+        if pos.get("tp_oid"):
+            await asyncio.to_thread(self.ex.cancel_order, sym,
+                                    pos["tp_oid"])
+            pos.pop("tp_oid", None)
+        if pos.get("exit_oid"):
+            await asyncio.to_thread(self.ex.cancel_order, sym,
+                                    pos["exit_oid"])
+            pos.pop("exit_oid", None)
         if exit_px <= 0 and exchange_pnl is not None:
             pnl = Decimal(str(exchange_pnl))
             exit_fee = "external_birzha"
@@ -1105,6 +1171,20 @@ class Ml5hEngine:
             # пробуем на каждом цикле, пока не стоит.
             if "sl_oid" not in pos:
                 await self.place_stop(sym, pos)
+            # 29.12: тейк +1.8% — лимитка на выход висит на бирже с
+            # момента входа (tp_pct=0 в env — выключен)
+            if (self.c.tp_pct > 0 and "tp_oid" not in pos
+                    and "exit_oid" not in pos):
+                await self.place_tp(sym, pos)
+            if pos.get("tp_oid") is not None:
+                info = await asyncio.to_thread(
+                    self.ex.query_order_full, sym, pos["tp_oid"])
+                if (info or {}).get("status") == "FILLED":
+                    await self.finish(
+                        sym, pos,
+                        float((info or {}).get("avgPrice")
+                              or pos.get("tp_px") or 0), "tp")
+                    continue
             if "exit_oid" in pos:
                 if time.time() > pos["exit_deadline"]:
                     await asyncio.to_thread(self.ex.cancel_order, sym,
