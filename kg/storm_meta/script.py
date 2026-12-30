@@ -28,7 +28,7 @@ avg(принятых) > 0. Вердикт оценивает ПОЛЬЗУ зам
 деплойная мета видела последний месяц (это и есть «учиться на свежем»,
 её живую пользу мерит судья на днях, которых не было в панели).
 """
-import glob, io, json, time, zipfile, zlib
+import glob, io, json, os, time, zipfile, zlib
 import numpy as np, pandas as pd
 import lightgbm as lgb
 
@@ -37,6 +37,9 @@ H = 10
 GATE = 0.65
 COOLDOWN_MS = 10 * 1800_000
 FEE = 0.0010
+# 30.12: окно меты (мес) — как в симе: мета учится на сигналах
+# последних META_WINDOW_M месяцев; 0 = вся история (как было)
+META_WINDOW_M = int(os.environ.get("META_WINDOW_M", "3"))
 META_PARAMS = dict(n_estimators=120, learning_rate=0.05, max_depth=3,
                    num_leaves=7, subsample=0.8, colsample_bytree=0.8,
                    random_state=42, n_jobs=4, verbosity=-1)
@@ -181,6 +184,12 @@ def collect(d):
             sigs.append({"vec": vec, "base": base, "side": side})
     return sigs
 
+def month_shift(ym, delta):
+    """'YYYY-MM' + delta месяцев -> 'YYYY-MM' (окно меты)."""
+    t = int(ym[:4]) * 12 + (int(ym[5:7]) - 1) + delta
+    return f"{t // 12:04d}-{t % 12 + 1:02d}"
+
+
 META_MIN = 100   # тетрадь меты: с сотого исхода она выходит на смену
                  # (правило помесячной репетиции 23.11)
 hist = []                       # OOS-сигналы прошлых месяцев для мета
@@ -190,6 +199,7 @@ report = {"pre_reg": "КАНДИДАТ: пул месяцев, где мета �
           "scheme": "помесячная (владелец 23.11): шаг=месяц, мета на "
                     "исходах всех прошлых месяцев, деплойная — на всех "
                     "включая последний",
+          "meta_window_m": META_WINDOW_M,
           "months": {}}
 acc_all, all_all, n_acc_pool, acc_pool = [], [], 0, 0.0
 for mm in months:
@@ -202,21 +212,31 @@ for mm in months:
     m.fit(trd_ok[FEATS], trd_ok["y"], categorical_feature=["sym_id"])
     d = ted.assign(p=m.predict_proba(ted[FEATS])[:, 1])
     sigs = collect(d)
+    for s_ in sigs:
+        s_["month"] = mm
     allbp = [s["base"] for s in sigs]
     if len(hist) < META_MIN:
         acc = list(range(len(sigs)))       # тетрадь пуста: контроль
         meta_note = "контроль (без мета)"
         in_pool = False
     else:
-        hm = pd.DataFrame([h["vec"] for h in hist], columns=MFEATS)
-        hy = np.array([1.0 if h["base"] > 0 else 0.0 for h in hist])
+        # 30.12 МЕТА-ОКНО (как в симе): только последние META_WINDOW_M
+        # месяцев тетради; окно пустое -> вся история
+        hwin = hist
+        if META_WINDOW_M > 0:
+            cutm = month_shift(mm, -META_WINDOW_M)
+            hwin = [h for h in hist if h["month"] >= cutm]
+            if not hwin:
+                hwin = hist
+        hm = pd.DataFrame([h["vec"] for h in hwin], columns=MFEATS)
+        hy = np.array([1.0 if h["base"] > 0 else 0.0 for h in hwin])
         meta = lgb.LGBMClassifier(**META_PARAMS)
         meta.fit(hm, hy)
         Xf = pd.DataFrame([s["vec"] for s in sigs], columns=MFEATS)
         pw = meta.predict_proba(Xf)[:, 1]
         acc = [i for i in range(len(sigs)) if pw[i] >= 0.5]
-        meta_note = (f"мета на {len(hist)} сигн., принята доля "
-                     f"{len(acc)/max(1,len(sigs))*100:.0f}%")
+        meta_note = (f"мета на {len(hwin)} сигн. (окно {META_WINDOW_M}м), "
+                     f"принята доля {len(acc)/max(1,len(sigs))*100:.0f}%")
         in_pool = True
     accbp = [sigs[i]["base"] for i in acc]
     f_avg_all = float(np.mean(allbp)) * 1e4 if allbp else float("nan")
@@ -258,15 +278,27 @@ if acc_all:
 # месяцами и файл выходил байт-в-байт прежним. walk-forward вердикт
 # выше НЕ изменён: там мета по-прежнему не видит свой месяц.
 try:
-    hm = pd.DataFrame([h["vec"] for h in hist], columns=MFEATS)
-    hy = np.array([1.0 if h["base"] > 0 else 0.0 for h in hist])
+    # 30.12 МЕТА-ОКНО: деплойная мета — последние META_WINDOW_M месяцев
+    # панели (для следующего месяца: [M_next-окно .. M_next-1])
+    hwin = hist
+    cutm = None
+    if META_WINDOW_M > 0:
+        cutm = month_shift(months[-1], -(META_WINDOW_M - 1))
+        hwin = [h for h in hist if h["month"] >= cutm]
+        if not hwin:
+            hwin = hist
+    hm = pd.DataFrame([h["vec"] for h in hwin], columns=MFEATS)
+    hy = np.array([1.0 if h["base"] > 0 else 0.0 for h in hwin])
     meta_deploy = lgb.LGBMClassifier(**META_PARAMS)
     meta_deploy.fit(hm, hy)
     meta_deploy.booster_.save_model("/kaggle/working/meta.txt")
-    report["deploy_meta"] = {"signals": len(hist),
-                             "scheme": "все фолды включая последний"}
-    print(f"meta.txt сохранён: обучена на {len(hist)} сигналах ВСЕХ "
-          f"фолдов, включая последний", flush=True)
+    report["deploy_meta"] = {"signals": len(hwin),
+                             "window_m": META_WINDOW_M,
+                             "cutoff": cutm if META_WINDOW_M > 0 else "вся история",
+                             "scheme": "окно последних месяцев"}
+    print(f"meta.txt сохранён: обучена на {len(hwin)} сигналах, окно "
+          f"{META_WINDOW_M} мес (с {cutm if META_WINDOW_M > 0 else 'вся история'})",
+          flush=True)
 except Exception as e:
     print(f"мета не сохранена: {e}", flush=True)
 json.dump(report, open("/kaggle/working/report.json", "w"), indent=1,
