@@ -283,7 +283,12 @@ try:
     hwin = hist
     cutm = None
     if META_WINDOW_M > 0:
-        cutm = month_shift(months[-1], -(META_WINDOW_M - 1))
+        # отсечка от последнего месяца, где фолд реально был (hist),
+        # а не от months[-1]: 1-го числа в данных уже есть кусочек
+        # нового месяца, его фолд пропущен (< 20000 строк) — иначе окно
+        # молча съехало бы на месяц
+        last_m = hist[-1]["month"] if hist else months[-1]
+        cutm = month_shift(last_m, -(META_WINDOW_M - 1))
         hwin = [h for h in hist if h["month"] >= cutm]
         if not hwin:
             hwin = hist
