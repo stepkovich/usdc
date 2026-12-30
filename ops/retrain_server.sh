@@ -34,11 +34,16 @@ wait_kernel() {
   return 2
 }
 
-# --- 1. Панель ---
+# --- 0. Список дат панели (30.12: автоматом; раньше правился руками и 4.12
+# застрял на 3-м числе — 1.01 панель собралась бы без всего декабря) ---
+python3 "$ROOT/ops/panel_meta_update.py" \
+  || notify "⚠️ Конвейер: panel-meta не обновился — панель может быть по старым датам"
+
+# --- 1. Панель (30.12: окно 40->90 мин — 1.12 шла 30 мин, запас был 10) ---
 (cd kg/panel_downloader && python3 -m kaggle kernels push -p . >/dev/null 2>&1) \
   || { notify "❌ Конвейер: panel не запустился — СТОП"; exit 1; }
-wait_kernel sewerted/usdc-panel-downloader 40 \
-  || { notify "❌ Конвейер: panel упал или таймаут 40 мин — СТОП"; exit 1; }
+wait_kernel sewerted/usdc-panel-downloader 90 \
+  || { notify "❌ Конвейер: panel упал или таймаут 90 мин — СТОП"; exit 1; }
 
 # --- 2. Буря (реальный прогон ~107 мин — окно 150) ---
 (cd kg/ml5h_wide && python3 -m kaggle kernels push -p . >/dev/null 2>&1) \
