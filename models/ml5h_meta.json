@@ -1,5 +1,5 @@
 {
- "trained_at": "2026-12-01T10:47:02.692076+00:00",
+ "trained_at": "2027-01-01T10:36:52.336940+00:00",
  "features": [
   "ret_1",
   "ret_4",
@@ -554,7 +554,7 @@
  "hold_bars": 10,
  "bar_minutes": 30,
  "label": "storm_05atr_both_sides",
- "train_rows": 18352362,
+ "train_rows": 18938296,
  "universe": "wide",
  "verdict": true
 }
